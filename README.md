@@ -4,7 +4,7 @@ An experimental **Rust → [Blood](https://blood-lang.org/)** transpiler built d
 
 Instead of parsing syntax with regexes or Tree-sitter, `rs2blood` runs as a `rustc` driver (or `RUSTC_WORKSPACE_WRAPPER` under Cargo) after Rust type checking and macro expansion. It emits complete Blood packages per crate, replacing only unsupported sub-expressions with loud, typed `rt.todo("reason")` stubs and recording every gap in `gaps.tsv`.
 
-> **Status: Work in progress.** `rs2blood` can already translate large, real Rust modules (generics, sorting/graph/string algorithms, iterator pipelines, `Result`, `Cell`, `dyn Trait`) into native Blood that compiles and passes tests, as well as multi-crate Cargo workspaces. However, arbitrary external crates will generally still hit load/typecheck errors or `rt.todo` gaps — see [Current limits](#current-limits) below.
+> **Status: Work in progress.** `rs2blood` translates real Rust crates (generics, sorting/graph/string algorithms, bit-level IEEE-754 math, iterator pipelines, `Result`/`?`, `Cell`/`RefCell`/`Rc`, `dyn Trait`, and multi-crate Cargo workspaces) into Blood with zero `[load]` errors across all 10 standard benchmark crates (`TheAlgorithms/Rust`, `libm`, `serde_json`, `regex`, `image`, `imageproc`, `itertools`, `log`, `ryu`, `itoa`), and produces natively runnable Blood binaries verified with `blood test --engine native`. Complex external crates still hit `[check]`/`[access]` errors or `rt.todo` gaps — see [Current limits](#current-limits) below.
 
 ## What it translates
 
@@ -70,7 +70,7 @@ Pass `STUB=1` to `./rs2blood check` to automatically replace load-stage failing 
 
 ## Repository layout
 
-- `src/` — `rustc_driver` translator (~6,700 LOC across 18 modules).
+- `src/` — `rustc_driver` translator (~7,100 LOC across 18 modules).
 - `runtime/rt/` — self-contained pure Blood runtime (`Arena`/`Handle`, math, formatting, text, `glam`, `rt.todo`/`rt.panic`) + unit tests.
 - `runtime/rs/` — `rs` namespace glue (`rs.blood`, `io.blood`) backing translated stdlib/I/O calls.
 - `rs2blood` — CLI wrapper for `build`, `file`, `cargo`, `check`, and `test-rt`.
@@ -79,12 +79,12 @@ Pass `STUB=1` to `./rs2blood check` to automatically replace load-stage failing 
 
 ## Current limits
 
-This is an early, actively developed transpiler — please expect sharp edges on arbitrary crates:
+This is an actively developed transpiler — please expect sharp edges on arbitrary crates:
 
-- **Not drop-in 100% automatic on arbitrary crates:** Because `rs2blood` emits 100% of a crate (rather than skipping unsupported functions), external crates typically hit `[load]` or `[check]` errors out of the box and require iterative translator fixes or hand overrides.
-- **Overloaded trait impl edge cases:** Most overloaded trait impls (`From<&[u8]>` vs `From<&[u16]>`, `IntoIterator` on `T` vs `&T`, `Libm<f32>` vs `Libm<f64>`, `Display`/`LowerHex`) are disambiguated, though some exotic cases (e.g., `u128`/`u64` both mapping to `u64`, or identical Blood-erased types) can still collide.
-- **`unsafe`, raw pointers, `MaybeUninit`, `u128`/`i128`:** Raw pointer arithmetic, `MaybeUninit`, `ptr::read_volatile`, and >64-bit integer literals emit `rt.todo` stubs.
-- **Complex borrows & trait features:** Returning references to struct fields, `Rc<T>` → `Rc<dyn Trait>` coercion, `dyn Any` downcasting, trait methods with their own type parameters called through a trait, associated types in impls, and `serde` derives remain incomplete and emit `rt.todo` gaps.
+- **Not drop-in 100% automatic on arbitrary crates:** Because `rs2blood` emits 100% of a crate (rather than skipping unsupported functions), large external crates typically clear `[load]` cleanly but still have `[check]` / `[access]` errors or `rt.todo` gaps that require iterative translator fixes or hand overrides.
+- **Associated types in traits & impls:** Rust trait associated types (such as `Float::Int` in `libm`'s generic helpers) do not yet map to Blood generic parameters and currently fall back to `rt.Opaque`.
+- **`unsafe`, raw pointers, `MaybeUninit`, `u128`/`i128`:** Raw pointer arithmetic, `MaybeUninit`, `ptr::read_volatile`, and >64-bit integer literals emit `rt.todo` stubs; `u128`/`i128` map to `u64`/`i64`.
+- **Complex borrows & trait features:** Returning references to struct fields, `Rc<T>` → `Rc<dyn Trait>` coercion, `dyn Any` downcasting, trait methods with their own type parameters called through a trait, blanket impls, and `serde` derives remain incomplete and emit `rt.todo` gaps.
 - **External crate APIs:** Calls into third-party Rust crates without a Blood runtime shim emit `rt.todo("std: ...")` and are tallied in `wants.tsv`.
 - **No automatic equivalence proof:** Passing `blood check` verifies type/borrow safety, not behavioral equivalence. Always run differential tests against the original Rust implementation (especially around integer overflow, floating-point edge cases, and drop/cleanup semantics).
 - **Pinned to `rustc_private`:** Because `rs2blood` links against `rustc` internals, newer Rust nightlies may occasionally require small API adjustments in `src/`.

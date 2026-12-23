@@ -222,7 +222,10 @@ impl<'tcx> Cx<'tcx> {
             ty::Never => "()".into(),
             ty::Param(p) => {
                 let d = self.owner.get();
-                if let Some(d) = d { if let Some((m, c)) = self.conv_bound(t, d) { return if m == "iter" { format!("Vec<{}>", self.elem(c, env)) } else { self.strip_view(self.ty(c, env)) }; } }
+                if let Some(d) = d {
+                    if let Some((m, c)) = self.conv_bound(t, d) { return if m == "iter" { format!("Vec<{}>", self.elem(c, env)) } else { self.strip_view(self.ty(c, env)) }; }
+                    if let Some((i, o)) = self.fn_bound(t, d) { return format!("fn({}) -> {}", self.closure_args(&i, env), self.ret(o, env)); }
+                }
                 param_name(p)
             }
             ty::Tuple(ts) => format!("({})", ts.iter().map(|t| self.elem(t, env)).collect::<Vec<_>>().join(", ")),
@@ -288,13 +291,22 @@ impl<'tcx> Cx<'tcx> {
                 K::Fmtr => "str".into(),
                 K::Other if self.absent(d.did()) => "rt.Opaque".into(),
                 K::Other if self.ours(d.did()) => {
-                    let ts: Vec<String> = args.types().filter(|x| self.fn_bound(*x, d.did()).is_none()).map(|x| self.ty(x, env)).collect();
+                    let g = self.tcx.generics_of(d.did());
+                    let ts: Vec<String> = g.own_params.iter()
+                        .filter(|p| matches!(p.kind, ty::GenericParamDefKind::Type { .. }))
+                        .filter(|p| {
+                            let pt = Ty::new_param(self.tcx, p.index, p.name);
+                            self.fn_bound(pt, d.did()).is_none() && self.conv_bound(pt, d.did()).is_none()
+                        })
+                        .filter_map(|p| args.get(p.index as usize).and_then(|a| a.as_type()))
+                        .map(|x| self.ty(x, env))
+                        .collect();
                     let n = self.qual(d.did());
                     if ts.is_empty() { n } else { format!("{n}<{}>", ts.join(", ")) }
                 }
                 _ => match self.tcx.item_name(d.did()).as_str() {
                     "Cow" => a(0),
-                    "Reverse" => format!("rs.Reverse<{}>", a(0)), "DirEntry" => "rs.DirEntry".into(), "Stdout" | "Stderr" | "StdoutLock" | "StderrLock" => "rs.Writer".into(), "Metadata" => "rs.Metadata".into(), "FileType" => "std.sys.FileKind".into(), "ErrorKind" => "std.sys.IoKind".into(),
+                    "Reverse" => format!("rs.Reverse<{}>", a(0)), "Wrapping" => format!("rs.Wrapping<{}>", a(0)), "DirEntry" => "rs.DirEntry".into(), "Stdout" | "Stderr" | "StdoutLock" | "StderrLock" => "rs.Writer".into(), "Metadata" => "rs.Metadata".into(), "FileType" => "std.sys.FileKind".into(), "ErrorKind" => "std.sys.IoKind".into(),
                     n if self.rt.contains(&format!("type {n}")) => format!("rt.{n}"),
                     _ => "rt.Opaque".into(),
                 },
@@ -379,7 +391,9 @@ impl<'tcx> Cx<'tcx> {
                         for c in self.clauses(b.def_id()) { if let ty::ClauseKind::Trait(x) = c.kind().skip_binder() { if x.self_ty().is_param(0) { let s = match tcx.item_name(x.def_id()).as_str() { "Copy" => "std.Copy", "Clone" => "std.Clone", _ => continue }; if !bs.contains(&s.to_string()) { bs.push(s.into()); } } } }
                     }
                     let base = s.split('<').next().unwrap();
+                    let is_ord = base == "Ord";
                     if !bs.iter().any(|x| x.split('<').next().unwrap() == base) { bs.push(s); }
+                    if is_ord && !bs.iter().any(|x| x.split('<').next().unwrap() == "Eq") { bs.push("Eq".into()); }
                 }
             }
             let ty::Param(pp) = t.kind() else { continue };

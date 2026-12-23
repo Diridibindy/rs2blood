@@ -112,12 +112,17 @@ pub fn call<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>, d: DefId, k: &str, recv: Opt
         let s = if !typed && (s == "[]" || s.ends_with(".new()")) { let ts = f.ty(t); if s == "[]" { format!("{ts}.new()") } else { format!("{ts}.new()") } } else { s };
         return V { p: if fl == "5" { 5 } else if s.contains(" = ") && s.starts_with(&vs[0].s) && !vs[0].s.is_empty() && tpl.starts_with("$0 =") { 0 } else { 100 }, view: fl == "v", ..V::atom(s) };
     }
-    let mut vs = vec![];
-    let mut ats = vec![];
-    if let Some(r) = recv { vs.push(crate::call::recv_text(f, r, c.inputs[0])); ats.push(f.aty(r)); }
-    for (i, a) in args.iter().enumerate() { let v = c.arg(f, i); vs.push(v.s); ats.push(f.aty(a)); }
     let name = k.replace("::", "_").to_lowercase();
     let name = if let Some(t) = glam(f, &k, recv) { t } else { name };
+    let mut ats = vec![];
+    if let Some(r) = recv { ats.push(f.aty(r)); }
+    for a in args { ats.push(f.aty(a)); }
+    if !f.cx.rt.contains(&name) {
+        return f.want(&name, vec![], &ats, t, e);
+    }
+    let mut vs = vec![];
+    if let Some(r) = recv { vs.push(crate::call::recv_text(f, r, c.inputs[0])); }
+    for i in 0..args.len() { let v = c.arg(f, i); vs.push(v.s); }
     f.want(&name, vs, &ats, t, e)
 }
 
@@ -153,7 +158,14 @@ fn opt<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, r: E<'tcx>, name: Option<E<'tcx>>, some: 
     let (v, pt) = scrut(f, r);
     let n = pname(f, name, "x");
     let view = pt.is_some_and(|t| f.ty(t).starts_with("view ")) || v.view;
+    let loans_before = f.opens.len();
+    let lines_before = f.lines.len();
     let a = f.nested(|f| some(f, V { view, ..V::place(n.clone()) }));
+    if f.opens.len() > loans_before && f.lines[lines_before..].iter().any(|l| uses(l, &n)) {
+        f.lines.truncate(lines_before);
+        while f.opens.len() > loans_before { f.forget(f.opens.len() - 1); }
+        return f.todo("mutable reference escaping Option arm", r);
+    }
     let b = f.nested(none);
     let n = if uses(&a.s, &n) { n } else { "_".into() };
     let (a, b) = level(a, b);
@@ -235,7 +247,7 @@ pub fn clone_v<'tcx>(f: &Fx<'_, 'tcx>, v: V, t: Ty<'tcx>) -> V {
     let t = f.cx.norm(t, f.env).peel_refs();
     if f.copy(t) || matches!(f.k(t), K::Rc | K::Weak) { return V { place: false, ..v }; }
     if f.k(t) == K::Str { return V::atom(crate::call::own_str(&v)); }
-    if matches!(t.kind(), ty::Slice(_)) { return V::atom(format!("{}.to_vec()", v.post())); }
+    if matches!(t.kind(), ty::Slice(_)) { return V::atom(format!("{}.{}", v.post(), if v.s.ends_with(']') && !v.s.contains("..") { "to_vec()" } else { "to_vec()" })); }
     V::atom(crate::call::own(&v))
 }
 
@@ -300,6 +312,11 @@ fn special<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, c: &Call<'tcx>, k: &str, unused: bool
                 if from.is_integral() && to.is_integral() { let v = f.op(r, false); let s = int_name(from); let w = if s.starts_with('i') { "i" } else { "u" }; let v = if s.ends_with("64") { v.s } else { format!("{}.to_{w}64()", v.post()) }; return Some(V::atom(format!("rs.{}_try_{w}({v})", int_name(to)))); }
                 if to.is_char() { let v = f.op(r, true); return Some(V::atom(format!("rs.char_from_u32({}).ok_or(\"converted integer out of range for `char`\")", v.s))); }
                 return None;
+            }
+            if f.k(t) == K::Vec && crate::expr::is_blood_vec(f, r) {
+                let x = crate::pat::strip(f, r);
+                let v = f.ex(x, true);
+                return Some(V::atom(if from.is_ref() { format!("{}.clone()", v.post()) } else { v.s }));
             }
             let v = f.val(r, true);
             return Some(V::bin(convert(f, &v, from, t, e), 1));
@@ -391,7 +408,7 @@ fn special<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, c: &Call<'tcx>, k: &str, unused: bool
         "slice::to_vec" => {
             let x = crate::pat::strip(f, c.r());
             let v = f.ex(x, true);
-            let is_vec = f.k(f.ety(x).peel_refs()) == K::Vec;
+            let is_vec = crate::expr::is_blood_vec(f, x);
             return Some(V::atom(format!("{}.{}", v.post(), if is_vec { "clone()" } else { "to_vec()" })));
         }
         "Vec::from" | "slice::into_vec" => { return Some(f.op(&args[0], true)); }
@@ -532,7 +549,9 @@ fn option<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, c: &Call<'tcx>, m: &str, t: Ty<'tcx>, 
             if let Some(p) = crate::slot::place_mut(f, c.e) { return Some(V::place(p)); }
             if guard { return Some(f.ex(r, true)); }
             let msg = if m == "expect" { crate::call::arg_ref(f, a.unwrap()) } else { "\"called `Option::unwrap()` on a `None` value\"".into() };
-            opt(f, r, None, |f, v| mv(f, v, pt), |_| V::atom(format!("rt.panic({msg})")))
+            let ts = f.ty(t);
+            let p_ty = if !ts.is_empty() && ts != "()" && !ts.starts_with("view ") { format!("<{ts}>") } else { String::new() };
+            opt(f, r, None, |f, v| mv(f, v, pt), |_| V::atom(format!("rt.panic{p_ty}({msg})")))
         }
         "map" => { let ut = f.ety(c.e); let fun = a?; let unit = payload(ut, 0).is_some_and(|t| t.is_unit()); if unit && unused { let v = opt(f, r, Some(fun), |f, v| crate::call::call_fn(f, fun, vec![v]), |_| V::atom("()")); return Some(v); } opt(f, r, Some(fun), |f, v| { let v = mv(f, v, None); let x = crate::call::call_fn(f, fun, vec![v]); some_of(own_if(f, x)) }, none) }
         "and_then" => { let fun = a?; opt(f, r, Some(fun), |f, v| crate::call::call_fn(f, fun, vec![v]), none) }
@@ -571,7 +590,17 @@ fn result<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, c: &Call<'tcx>, m: &str, t: Ty<'tcx>) 
     let r = c.r();
     let a = c.args.first();
     let (pt, et) = (payload(f.ety(r), 0), payload(f.ety(r), 1));
-    if f.cx.is_fmt_result(f.ety(r)) { let v = f.ex(r, true); if !v.s.is_empty() && v.s != "()" { f.emit(v.s); } return Some(match m { "is_ok" => V::atom("true"), "is_err" => V::atom("false"), "ok" => V::atom("Option<()>.Some(())"), _ => V::default() }); }
+    if f.cx.is_fmt_result(f.ety(r)) {
+        let v = f.ex(r, true);
+        if !v.s.is_empty() && v.s != "()" { f.emit(v.s); }
+        return Some(match m {
+            "is_ok" => V::atom("true"),
+            "is_err" => V::atom("false"),
+            "ok" => V::atom("Option<()>.Some(())"),
+            "map_err" | "map" => V::atom(".Ok(())"),
+            _ => V::default(),
+        });
+    }
     let guard = pt.is_some_and(|p| f.k(p) == K::Guard);
     if guard && matches!(m, "unwrap" | "expect" | "unwrap_or_else") { let v = f.ex(r, true); return Some(V { place: true, ..v }); }
     let keep = |f: &mut Fx<'a, 'tcx>, v: V| { let v = mv(f, v, pt); V::atom(format!(".Ok({})", v.s)) };
@@ -579,7 +608,9 @@ fn result<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, c: &Call<'tcx>, m: &str, t: Ty<'tcx>) 
         "is_ok" | "is_err" => { let x = crate::pat::strip(f, r); let v = f.op(x, false); V::atom(format!("{}.{m}()", v.post())) }
         "unwrap" | "expect" => {
             let msg = if m == "expect" { Some(crate::call::arg_ref(f, a.unwrap())) } else { None };
-            res(f, r, None, |f, v| mv(f, v, pt), |f, e| { let _ = f; let _ = e; V::atom(format!("rt.panic({})", msg.unwrap_or("\"called `Result::unwrap()` on an `Err` value\"".into()))) })
+            let ts = f.ty(t);
+            let p_ty = if !ts.is_empty() && ts != "()" && !ts.starts_with("view ") { format!("<{ts}>") } else { String::new() };
+            res(f, r, None, |f, v| mv(f, v, pt), |f, e| { let _ = f; let _ = e; V::atom(format!("rt.panic{p_ty}({})", msg.unwrap_or("\"called `Result::unwrap()` on an `Err` value\"".into()))) })
         }
         "unwrap_err" | "expect_err" => res(f, r, None, |_, _| V::atom("rt.panic(\"expected an error\")"), |f, e| mv(f, e, et)),
         "ok" => { let (v, _) = scrut(f, r); if v.s.starts_with("rs.parse") { V::atom(format!("{}.ok()", v.s)) } else { res(f, r, None, |f, v| { let v = mv(f, v, pt); some_of(v) }, |_, _| V::atom(".None")) } }
@@ -693,7 +724,7 @@ pub fn convert<'tcx>(f: &mut Fx<'_, 'tcx>, s: &str, from: Ty<'tcx>, to: Ty<'tcx>
     if (from.is_integral() || from.is_bool() || from.is_char() || from.is_floating_point()) && (to.is_numeric() || to.is_char()) { return crate::expr::cast(&V::bin(s, if s.contains(' ') { 0 } else { 100 }), from, to).s; }
     if f.k(to) == K::Opt && !to.is_ref() { return format!(".Some({s})"); }
     if f.k(to) == K::Box && payload(to, 0) == Some(from) { return format!("[{s}]"); }
-    if f.k(to) == K::Vec { if matches!(f.k(from), K::Vec | K::Array | K::Slice) { return if from.is_ref() { format!("{}.to_vec()", V::bin(s, if s.contains(' ') { 0 } else { 100 }).post()) } else { s.to_string() }; } if f.k(from) == K::Str { return format!("rs.bytes({s}).to_vec()"); } }
+    if f.k(to) == K::Vec { if matches!(f.k(from), K::Vec | K::Array | K::Slice) { return if from.is_ref() { let b = V::bin(s, if s.contains(' ') { 0 } else { 100 }); if f.k(from.peel_refs()) == K::Vec { format!("{}.clone()", b.post()) } else { format!("{}.to_vec()", b.post()) } } else { s.to_string() }; } if f.k(from) == K::Str { return format!("rs.bytes({s}).to_vec()"); } }
     if f.k(to) == f.k(from) && f.ty(to) == f.ty(from) { return s.to_string(); }
     // One of our `From` impls.
     if let ty::Adt(..) | ty::Param(_) = to.kind() {

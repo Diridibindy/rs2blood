@@ -172,7 +172,7 @@ impl<'tcx> Cx<'tcx> {
     pub fn dyn_variant(&self, t: Ty<'tcx>, env: ty::TypingEnv<'tcx>) -> String {
         let s = self.abs(|| self.ty(t, env));
         let mut o = String::new();
-        for w in s.split(|c: char| "<>, []();".contains(c)).filter(|w| !w.is_empty()) {
+        for w in s.split(|c: char| "<>, []();->:".contains(c)).filter(|w| !w.is_empty()) {
             let mut segs: Vec<&str> = w.split('.').collect();
             let last = segs.pop().unwrap();
             if let Some(prev) = segs.pop() {

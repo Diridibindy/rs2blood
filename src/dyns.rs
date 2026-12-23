@@ -35,7 +35,7 @@ pub fn merge(dirs: &[std::path::PathBuf], out: &Path) {
             let at = s.len();
             // name, parameters and result, receiver convention, forwarded arguments, flags
             let (name, head, me, args, flags) = (&g[0], &g[1], &g[2], &g[3], &g[4]);
-            let head = head.replace("me: Self", &format!("me: {n}"));
+            let head = crate::facts::subst(head, "Self", &n);
             s.push_str(&format!("fn {}{name}{head} {{\n", if io { format!("{n}.") } else { String::new() }));
             if me == "none" { s.push_str(&format!("rt.panic(\"{n}.{name} has no receiver\")\n}}\n")); continue; }
             s.push_str("match me {\n");
@@ -48,7 +48,13 @@ pub fn merge(dirs: &[std::path::PathBuf], out: &Path) {
                 } else if me == "move" { s.push_str(&format!(".{v}(_) => rt.todo(\"dyn call that consumes the value\")\n")); }
                 else { s.push_str(&format!(".{v}(x) => {c}{}\n", if fails { "?" } else { "" })); }
             }
-            s.push_str(&format!(".Gone => rt.panic(\"{n} used while it is out\")\n}}\n}}\n"));
+            if head.contains("-> view ") {
+                let rec = if me == "mut" { format!("me.{name}({args})") } else { format!("me.{name}({args})") };
+                let sfx = if flags.contains('f') { "?" } else { "" };
+                s.push_str(&format!(".Gone => {{ let _ = rt.panic<i32>(\"{n} used while it is out\"); {rec}{sfx} }}\n}}\n}}\n"));
+            } else {
+                s.push_str(&format!(".Gone => rt.panic(\"{n} used while it is out\")\n}}\n}}\n"));
+            }
             if io { after.push('\n'); after.push_str(&s[at..]); s.truncate(at); }
         }
         for (v, ty) in t.impls.iter().filter(|x| t.casts.contains(&x.0)) {

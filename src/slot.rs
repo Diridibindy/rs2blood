@@ -47,6 +47,20 @@ pub fn slot<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>) -> Option<Slot> {
     let v = if n == "Iterator::find" { String::new() } else { base(f, r) };
     Some(match n.as_str() {
         "slice::get_mut" | "VecDeque::get_mut" => {
+            if n == "slice::get_mut" {
+                if let Some((lo, hi)) = f.range(&args[0]) {
+                    let lo_s = if lo.is_empty() { "0".into() } else { lo };
+                    let hi_s = if hi.is_empty() { format!("{v}.len()") } else { hi };
+                    let cond = if lo_s == "0" {
+                        format!("{hi_s} <= {v}.len()")
+                    } else if hi_s == format!("{v}.len()") {
+                        format!("{lo_s} <= {v}.len()")
+                    } else {
+                        format!("{lo_s} <= {hi_s} && {hi_s} <= {v}.len()")
+                    };
+                    return Some(Slot { test: Test::Bool(cond), pre: vec![], place: format!("{v}[{lo_s}..{hi_s}]"), seq: 2 });
+                }
+            }
             let i = f.op(&args[0], true);
             let n = f.t("at");
             Slot { test: Test::Some(format!("rs.index({}, {v}.len())", i.s), n.clone()), pre: vec![], place: format!("{v}[{n}]"), seq }
@@ -133,10 +147,7 @@ pub fn place_v<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>) -> Option<V> {
                 let fallback = match (n.as_str(), args) {
                     ("Entry::or_insert", [d]) => f.nested(|f| V::bin(f.val(d, true), 1)).s,
                     ("Entry::or_default", _) => crate::stdmap::default_of(f, vt),
-                    (_, [d]) => match Fx::unblock(d).kind {
-                        ExprKind::Closure(c) => f.nested(|f| crate::call::apply(f, c, vec![])).s,
-                        _ => format!("{}()", f.ex(d, true).s),
-                    },
+                    (_, [d]) => f.nested(|f| crate::call::call_fn(f, d, vec![])).s,
                     _ => return None,
                 };
                 let old_mv = if f.copy(vt) { "old" } else { "move old" };
@@ -152,7 +163,7 @@ pub fn place_v<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>) -> Option<V> {
                 (_, [d]) => {
                     let kn = f.t("key");
                     f.emit(format!("let {kn} = {k}"));
-                    let mk = match Fx::unblock(d).kind { ExprKind::Closure(c) => f.nested(|f| crate::call::apply(f, c, vec![])).s, _ => format!("{}()", f.ex(d, true).s) };
+                    let mk = f.nested(|f| crate::call::call_fn(f, d, vec![])).s;
                     f.emit(format!("if !{v}.contains({kn}) {{\nlet fresh = {mk}\n{v}.insert({kn}.clone(), move fresh)\n}}\nlet {at} = rs.some({v}.index_of_opt({kn}))"));
                 }
                 _ => return None,

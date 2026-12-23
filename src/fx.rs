@@ -257,7 +257,12 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         if !early && !self.restores.is_empty() && !matches!(e.kind, ExprKind::If(..) | ExprKind::Match(_, _, hir::MatchSource::Normal) | ExprKind::Block(..) | ExprKind::Loop(..)) { return self.ret_(Some(e)); }
         let kw = if early { "return " } else { "" };
         let unit_ok = |f: &mut Self| if early { f.emit("return"); } else if f.lines.is_empty() { f.emit("()"); };
-        if t.is_never() { self.tail(e, Dst::Unit); return; }
+        if t.is_never() {
+            let unit_ret = self.ret_ty.is_unit() || self.ret_ty.is_never() || matches!(self.ret, Ret::Fmt | Ret::Me);
+            let ctrl = matches!(e.kind, ExprKind::Ret(..) | ExprKind::Break(..) | ExprKind::Continue(..) | ExprKind::Loop(..) | ExprKind::If(..) | ExprKind::Match(..) | ExprKind::Block(..));
+            self.tail(e, if unit_ret || ctrl { Dst::Unit } else { Dst::Val });
+            return;
+        }
         if !early { match e.kind {
             ExprKind::If(..) | ExprKind::Match(_, _, hir::MatchSource::Normal) | ExprKind::Block(..) | ExprKind::Loop(..) => return self.tail(e, Dst::Ret),
             _ => {}
@@ -265,7 +270,13 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         match self.ret.clone() {
             Ret::Fmt => {
                 let v = if self.res_ctor(e).is_some() { V::default() } else { self.ex(e, true) };
-                if !v.s.is_empty() && v.s != "()" { self.emit(v.s); }
+                if !v.s.is_empty() && v.s != "()" {
+                    if v.s.starts_with("rt.todo<") {
+                        self.emit(format!("let _ = {}", v.s));
+                    } else {
+                        self.emit(v.s);
+                    }
+                }
                 unit_ok(self);
             }
             Ret::Me => {
@@ -480,6 +491,11 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         let pre = std::mem::replace(&mut self.then_pre, pre0);
         let undo = self.opens[n..].iter().any(|o| o.maybe);
         let t = self.body(|f| { f.lines.extend(pre); f.tail(a, dst) });
+        if cond == "true" && !undo && b.is_none() { return t; }
+        if cond == "false" && !undo {
+            if let Some(b) = b { return self.body(|f| { f.undo(n); f.tail(b, dst) }); }
+            return String::new();
+        }
         let mut s = format!("if {cond} {{\n{t}\n}}");
         if let Some(b) = b {
             let bb = Self::unblock(b);
@@ -517,7 +533,14 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
     /// Declares a local called after the Rust one.
     pub fn declare(&mut self, id: HirId, name: &str, view: bool) -> String {
         // Destructuring assignment names every part `lhs`.
-        let n = if name == "lhs" { self.t("lhs") } else { kw(name) };
+        // Blood treats Uppercase identifiers as types/variants, never locals.
+        let n = if name == "lhs" {
+            self.t("lhs")
+        } else if name.as_bytes().first().is_some_and(|b| b.is_ascii_uppercase()) {
+            kw(&format!("v_{name}"))
+        } else {
+            kw(name)
+        };
         self.bind(id, V { s: n.clone(), p: 100, place: true, view, ..V::default() });
         n
     }

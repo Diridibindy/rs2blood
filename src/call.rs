@@ -93,10 +93,28 @@ pub fn ours<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>, d: DefId) -> String {
         let unit = f.cx.norm(sig.output(), f.env).is_unit() || f.cx.fact(d) == crate::facts::Fact::Me;
         return format!("{{\nlet h_t = {h}\nlet own_t = {a}.take(h_t)\n{}{s}\n{a}.put(h_t, move own_t){}\n}}", if unit { "" } else { "let res_t = " }, if unit { "" } else { "\nres_t" });
     }
-    // `T::name()` through a trait names the implementing type.
+    // `T::name()` through a trait names the implementing type (or `Trait.name<T>(...)` for primitives/params).
     let name = if let (Some(_), ExprKind::Call(c, _)) = (tcx.trait_of_assoc(d), e.kind) {
         let st = f.tr.node_args(c.hir_id).types().next();
-        match st { Some(t) => { let t = f.cx.norm(t, f.env); if matches!(t.kind(), ty::Param(_)) && !t.has_self() { let s = f.ty(t); return format!("{}{sfx}<{s}>({})", f.cx.qual(d), out.join(", ")); } format!("{}.{}", if t.has_self() { "Self".into() } else { f.ty(t) }, f.cx.name(d).1.rsplit('.').next().unwrap()) } None => f.cx.qual(d) }
+        match st {
+            Some(t) => {
+                let t = f.cx.norm(t, f.env);
+                if t.has_self() {
+                    format!("Self.{}", f.cx.name(d).1.rsplit('.').next().unwrap())
+                } else if matches!(t.kind(), ty::Adt(a, _) if f.cx.ours(a.did())) {
+                    format!("{}.{}", f.ty(t), f.cx.name(d).1.rsplit('.').next().unwrap())
+                } else if tcx.associated_item(d).is_method() && !out.is_empty() && !matches!(t.kind(), ty::Param(_)) {
+                    let recv = out.remove(0);
+                    let recv_s = recv.strip_prefix("mut ").or_else(|| recv.strip_prefix("move ")).unwrap_or(&recv);
+                    let m = f.cx.name(d).1.rsplit('.').next().unwrap().to_string();
+                    return format!("{recv_s}.{m}{sfx}{targs}({})", out.join(", "));
+                } else {
+                    let s = f.ty(t);
+                    return format!("{}{sfx}<{s}>({})", f.cx.qual(d), out.join(", "));
+                }
+            }
+            None => f.cx.qual(d),
+        }
     } else { f.cx.qual(d) };
     // Inside `T.name` the bare `name` would mean itself.
     let name = format!("{name}{sfx}");
@@ -148,10 +166,11 @@ pub fn recv_text<'tcx>(f: &mut Fx<'_, 'tcx>, r: E<'tcx>, want: Ty<'tcx>) -> Stri
 /// `arg` as one expression: helper statements stay inside it unless it must name a place.
 pub fn arg_in<'tcx>(f: &mut Fx<'_, 'tcx>, a: E<'tcx>, want: Option<Ty<'tcx>>, owner: Option<DefId>) -> String {
     let saved = std::mem::take(&mut f.lines);
+    let loans = f.opens.len();
     let s = arg(f, a, want, owner);
     let ls = std::mem::replace(&mut f.lines, saved);
     if ls.is_empty() { return s; }
-    if s.starts_with("mut ") { f.lines.extend(ls); return s; }
+    if s.starts_with("mut ") || f.opens.len() > loans { f.lines.extend(ls); return s; }
     format!("{{\n{}\n{s}\n}}", ls.join("\n"))
 }
 
@@ -187,7 +206,16 @@ pub fn arg<'tcx>(f: &mut Fx<'_, 'tcx>, a: E<'tcx>, want: Option<Ty<'tcx>>, owner
                     _ => {}
                 }
             }
-            f.val(a, !generic)
+            let s = f.val(a, !generic);
+            if owner.is_none() && generic && matches!(f.aty(a).kind(), ty::Param(_)) && !s.starts_with("move ") && !s.starts_with("rs.own(") && !s.contains('(') && f.cx.conv_bound(f.aty(a), f.owner).is_none() {
+                if s.contains('[') || s.contains('.') {
+                    return format!("rs.own({s})");
+                }
+                if s.chars().all(|c| c.is_alphanumeric() || c == '_') {
+                    return format!("move {s}");
+                }
+            }
+            s
         }
     }
 }
@@ -275,7 +303,15 @@ fn early<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>) -> V {
     let saved = (std::mem::replace(&mut f.ret, crate::fx::Ret::Inline(label)), std::mem::replace(&mut f.ret_ty, t));
     let restores = f.restores.len();
     f.loops.push(crate::fx::LoopRec { label: Some(label), brk: None, cont: None, restores, val: None });
-    let b = f.body(|f| { let v = value(f, e); if t.is_unit() { f.emit("break") } else if !t.is_never() { f.emit(format!("break {}", v.at(1))) } });
+    let b = f.body(|f| {
+        let v = value(f, e);
+        if t.is_unit() { f.emit("break") }
+        else if !t.is_never() {
+            let s = v.at(1);
+            let s = if s.starts_with('.') { format!("{}{s}", f.ty(t)) } else { s };
+            f.emit(format!("break {s}"))
+        }
+    });
     f.loops.pop();
     (f.ret, f.ret_ty) = saved;
     if t.is_unit() || t.is_never() { f.emit(format!("loop {{\n{b}\n}}")); return V::atom("()"); }
@@ -316,13 +352,33 @@ pub fn call_fn<'tcx>(f: &mut Fx<'_, 'tcx>, func: E<'tcx>, args: Vec<V>) -> V {
             Res::Local(id) => {
                 if let Some(c) = f.closures.get(&id).copied() { return apply(f, c, args); }
                 let v = f.ex(x, false);
-                return V::atom(format!("{}({})", v.post(), args.iter().map(|a| a.s.clone()).collect::<Vec<_>>().join(", ")));
+                if v.s.starts_with("rt.todo") { return f.todo("call of stubbed callable", func); }
+                let call_args = args.iter().map(|a| a.s.clone()).collect::<Vec<_>>().join(", ");
+                if v.s.contains('(') || v.s.contains('.') {
+                    let g = f.t("g");
+                    f.emit(format!("let {g} = {}", v.s));
+                    return V::atom(format!("{g}({call_args})"));
+                }
+                return V::atom(format!("{}({call_args})", v.post()));
             }
             Res::Def(DefKind::Ctor(of, _), d) => {
                 let tcx = f.cx.tcx;
                 let p = tcx.parent(d);
+                if of == CtorOf::Variant && !f.cx.ours(p) && tcx.item_name(tcx.parent(p)).as_str() == "Cow" {
+                    let vn = tcx.item_name(p);
+                    if let Some(a0) = args.first() {
+                        if vn.as_str() == "Owned" { return if a0.place { V::bin(format!("move {}", a0.s), 1) } else { a0.clone() }; }
+                        if vn.as_str() == "Borrowed" { return V::atom(if a0.view { own(a0) } else if a0.place { format!("{}.to_vec()", a0.post()) } else { a0.s.clone() }); }
+                    }
+                }
                 let a: Vec<String> = args.iter().map(|a| if a.place { format!("move {}", a.s) } else { a.s.clone() }).collect();
-                return if of == CtorOf::Variant { V::atom(format!("{}({})", crate::expr::variant_path(f, p), a.join(", "))) } else { V::atom(format!("{} {{ {} }}", f.cx.qual(p), a.iter().enumerate().map(|(i, a)| format!("f{i}: {a}")).collect::<Vec<_>>().join(", "))) };
+                if of == CtorOf::Variant {
+                    return match crate::expr::variant_path_opt(f, p) {
+                        Some(vp) => V::atom(format!("{vp}({})", a.join(", "))),
+                        None => f.todo(format!("foreign enum {}::{}", tcx.item_name(tcx.parent(p)), tcx.item_name(p)), func),
+                    };
+                }
+                return V::atom(format!("{} {{ {} }}", f.cx.qual(p), a.iter().enumerate().map(|(i, a)| format!("f{i}: {a}")).collect::<Vec<_>>().join(", ")));
             }
             Res::Def(DefKind::Fn | DefKind::AssocFn, d) => {
                 let sig = f.cx.sig(d);
@@ -350,5 +406,12 @@ pub fn call_fn<'tcx>(f: &mut Fx<'_, 'tcx>, func: E<'tcx>, args: Vec<V>) -> V {
         }
     }
     let v = f.ex(x, false);
-    V::atom(format!("{}({})", v.post(), args.iter().map(|a| a.s.clone()).collect::<Vec<_>>().join(", ")))
+    if v.s.starts_with("rt.todo") { return f.todo("call of stubbed callable", func); }
+    let call_args = args.iter().map(|a| a.s.clone()).collect::<Vec<_>>().join(", ");
+    if v.s.contains('(') || v.s.contains('.') {
+        let g = f.t("g");
+        f.emit(format!("let {g} = {}", v.s));
+        return V::atom(format!("{g}({call_args})"));
+    }
+    V::atom(format!("{}({call_args})", v.post()))
 }

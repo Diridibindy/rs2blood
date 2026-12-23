@@ -96,12 +96,10 @@ pub fn rt.powi_f64(a: f64, n: i32) -> f64 {
 }
 /// `total_cmp`.
 pub fn rt.total_cmp_f64(a: f64, b: f64) -> Ordering { total_key_f64(a).cmp(total_key_f64(b)) }
-@overflow(wrap)
 priv fn total_key_f32(x: f32) -> i32 {
     let b = x.to_bits().to_i32()
     if b < 0 { b ^ 0x7fff_ffff } else { b }
 }
-@overflow(wrap)
 priv fn total_key_f64(x: f64) -> i64 {
     let b = x.to_bits().to_i64()
     if b < 0 { b ^ 0x7fff_ffff_ffff_ffff } else { b }

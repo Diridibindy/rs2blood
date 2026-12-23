@@ -75,6 +75,7 @@ pub struct Cx<'tcx> {
     /// Workspace crate names or `prefix*` patterns treated as translated peers (`RS2BLOOD_OURS` / `RS2BLOOD_CRATES`).
     pub workspace_crates: Vec<String>,
     pub ty_depth: Cell<u8>,
+    pub ambig_adts: HashSet<String>,
 }
 
 pub fn matches_crate_pattern(name: &str, patterns: &[String]) -> bool {
@@ -101,7 +102,7 @@ impl<'tcx> Cx<'tcx> {
     }
 
     pub fn crate_ns(&self, k: CrateNum) -> String { self.tcx.crate_name(k).to_string() }
-    pub fn ours(&self, d: DefId) -> bool { d.krate == LOCAL_CRATE || matches_crate_pattern(&self.crate_ns(d.krate), &self.workspace_crates) }
+    pub fn ours(&self, d: DefId) -> bool { !self.tcx.is_foreign_item(d) && (d.krate == LOCAL_CRATE || matches_crate_pattern(&self.crate_ns(d.krate), &self.workspace_crates)) }
 
     /// Stable key for foreign definitions, e.g. `alloc::vec::Vec` or `Vec::push`.
     pub fn raw_path(&self, d: DefId) -> String {
@@ -211,13 +212,30 @@ impl<'tcx> Cx<'tcx> {
 
     fn type_tag_in(&self, t: Ty<'tcx>, depth: usize) -> String {
         if depth > 3 { return self.head_name(t).to_lowercase(); }
-        let s = match t.peel_refs().kind() {
+        if let ty::Ref(_, u, m) = t.kind() {
+            let pfx = if m.is_mut() { "mut" } else { "ref" };
+            return cap_ident(&format!("{pfx}_{}", self.type_tag_in(u, depth + 1)));
+        }
+        if self.kind(t) == crate::types::K::IoError { return "io_error".into(); }
+        let s = match t.kind() {
             ty::Slice(e) => format!("slice_{}", self.type_tag_in(e, depth + 1)),
             ty::Array(e, _) => format!("array_{}", self.type_tag_in(e, depth + 1)),
             ty::Tuple(ts) if ts.is_empty() => "unit".into(),
             ty::Tuple(ts) => format!("tuple_{}", ts.iter().map(|x| self.type_tag_in(x, depth + 1)).collect::<Vec<_>>().join("_")),
             ty::Adt(a, args) => {
-                let mut base = self.tcx.item_name(a.did()).to_string().to_lowercase();
+                let short = self.tcx.item_name(a.did()).to_string().to_lowercase();
+                let mut base = short.clone();
+                if !self.ours(a.did()) {
+                    let kr = self.crate_ns(a.did().krate);
+                    if !matches!(kr.as_str(), "core" | "alloc" | "std") {
+                        base = format!("{kr}_{base}");
+                    }
+                } else if self.ambig_adts.contains(&short) || (a.did().krate != LOCAL_CRATE && short.ends_with("error")) {
+                    let ns = self.mod_ns(a.did());
+                    if let Some((_, sub)) = ns.split_once('.') {
+                        base = format!("{}_{base}", sub.replace('.', "_"));
+                    }
+                }
                 let ts: Vec<String> = args.types().filter(|x| !matches!(x.kind(), ty::Param(_))).map(|x| self.type_tag_in(x, depth + 1)).collect();
                 if !ts.is_empty() && depth < 2 { base.push('_'); base.push_str(&ts.join("_")); }
                 base
@@ -241,17 +259,26 @@ impl<'tcx> Cx<'tcx> {
         }
         let tr = tcx.impl_trait_ref(imp).skip_binder();
         let n = tcx.item_name(tr.def_id).to_string();
-        if self.ours(tr.def_id) { return String::new(); }
         let mut s = String::new();
+        if self.ours(tr.def_id) {
+            if let ty::Ref(_, _, m) = tr.self_ty().kind() {
+                s.push_str(if m.is_mut() { "_mut" } else { "_ref" });
+            }
+            if let ty::Adt(_, args) = tr.self_ty().peel_refs().kind() {
+                let concrete: Vec<String> = args.types().filter(|x| !matches!(x.kind(), ty::Param(_))).map(|x| self.type_tag(x)).collect();
+                if !concrete.is_empty() { s.push('_'); s.push_str(&concrete.join("_")); }
+            }
+            return s;
+        }
         if n == "Debug" { s.push_str("_debug"); }
-        else if matches!(n.as_str(), "LowerHex" | "UpperHex" | "LowerExp" | "UpperExp" | "Binary" | "Octal" | "Pointer") {
+        else if matches!(n.as_str(), "LowerHex" | "UpperHex" | "LowerExp" | "UpperExp" | "Binary" | "Octal" | "Pointer")
+            || !matches!(self.crate_ns(tr.def_id.krate).as_str(), "core" | "alloc" | "std")
+        {
             s.push('_');
             s.push_str(&n.to_lowercase());
         }
         if let ty::Ref(_, _, m) = tr.self_ty().kind() {
-            if matches!(n.as_str(), "IntoIterator" | "Add" | "Sub" | "Mul" | "Div" | "Rem" | "BitAnd" | "BitOr" | "BitXor" | "Shl" | "Shr" | "Neg" | "Not" | "Index" | "IndexMut") {
-                s.push_str(if m.is_mut() { "_mut" } else { "_ref" });
-            }
+            s.push_str(if m.is_mut() { "_mut" } else { "_ref" });
         }
         if let ty::Adt(_, args) = tr.self_ty().peel_refs().kind() {
             let concrete: Vec<String> = args.types().filter(|x| !matches!(x.kind(), ty::Param(_))).map(|x| self.type_tag(x)).collect();
@@ -302,6 +329,13 @@ impl<'tcx> Cx<'tcx> {
     }
 
     pub fn is_copy(&self, t: Ty<'tcx>, env: ty::TypingEnv<'tcx>) -> bool {
+        if let ty::Param(_) = t.kind() {
+            if let Some(d) = self.owner.get() {
+                if let Some((_, c)) = self.conv_bound(t, d) {
+                    return self.is_copy(c, env);
+                }
+            }
+        }
         match self.kind(t) {
             crate::types::K::Rc | crate::types::K::Weak | crate::types::K::Atomic => return true,
             crate::types::K::Cell | crate::types::K::Lock => {

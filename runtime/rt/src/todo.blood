@@ -20,4 +20,5 @@ pub fn todo<T: ?Discard>(reason: str) -> T {
 pub fn panic<T: ?Discard>(message: str) -> T { todo<T>(message) }
 
 /// The type the translator writes where it could not name one. No translated code can make a value of it.
+@derive(Copy, Eq, Default, Show)
 pub struct Opaque { priv never: () }

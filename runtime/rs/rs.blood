@@ -47,7 +47,7 @@ pub fn rs.drain<T: std.Storable>(mut v: Vec<T>, lo: u64, hi: u64) -> Vec<T> {
 }
 pub fn rs.split_off<T: std.Storable>(mut v: Vec<T>, at: u64) -> Vec<T> { let n = v.len(); rs.drain(mut v, at, n) }
 pub fn rs.copy_from<T: std.Copy>(mut a: [T], b: [T]) { for i in 0..a.len() { a[i] = b[i] } }
-pub fn rs.fill<T: std.Clone>(mut a: [T], x: T) { for i in 0..a.len() { a[i] = x.clone() } }
+pub fn rs.fill<T: std.Clone>(mut a: [T], x: T) { for elem in mut a { elem = x.clone() } }
 pub fn rs.reverse_slice<T>(mut a: [T]) { for i in 0..a.len() / 2 { std.slice.swap(mut a, i, a.len() - 1 - i) } }
 pub fn rs.search<T: Ord>(xs: [T], x: T) -> Result<u64, u64> {
     let lo: u64 = 0
@@ -672,6 +672,9 @@ impl<T: Ord> Ord for rs.Reverse<T> {
     fn unordered(v: rs.Reverse<T>) -> bool { false }
 }
 
+@derive(Copy, Eq, Ord, Hash, Default, Show)
+pub struct rs.Wrapping<T> { f0: T }
+
 /// A binary heap, greatest first.
 pub struct rs.Heap<T> { v: Vec<T> }
 pub fn rs.Heap.new<T>() -> rs.Heap<T> { rs.Heap { v: [] } }
@@ -844,3 +847,136 @@ pub fn rs.u64_saturating_pow(x: u64, exp: u32) -> u64 {
     r
 }
 pub fn rs.u32_saturating_pow(x: u32, exp: u32) -> u32 { let v = rs.u64_saturating_pow(x.to_u64(), exp); if v > std.u32.MAX.to_u64() { std.u32.MAX } else { v.to_u32() } }
+pub fn rs.u8_wrapping_div(x: u8, y: u8) -> u8 { x / y }
+pub fn rs.u16_wrapping_div(x: u16, y: u16) -> u16 { x / y }
+pub fn rs.u32_wrapping_div(x: u32, y: u32) -> u32 { x / y }
+pub fn rs.u64_wrapping_div(x: u64, y: u64) -> u64 { x / y }
+pub fn rs.u8_wrapping_rem(x: u8, y: u8) -> u8 { x % y }
+pub fn rs.u16_wrapping_rem(x: u16, y: u16) -> u16 { x % y }
+pub fn rs.u32_wrapping_rem(x: u32, y: u32) -> u32 { x % y }
+pub fn rs.u64_wrapping_rem(x: u64, y: u64) -> u64 { x % y }
+pub fn rs.u8_overflowing_add(x: u8, y: u8) -> (u8, bool) { let r = rs.u8_wrapping_add(x, y); (r, r < x) }
+pub fn rs.u16_overflowing_add(x: u16, y: u16) -> (u16, bool) { let r = rs.u16_wrapping_add(x, y); (r, r < x) }
+pub fn rs.u32_overflowing_add(x: u32, y: u32) -> (u32, bool) { let r = x.wrapping_add(y); (r, r < x) }
+pub fn rs.u64_overflowing_add(x: u64, y: u64) -> (u64, bool) { let r = x.wrapping_add(y); (r, r < x) }
+pub fn rs.u8_overflowing_sub(x: u8, y: u8) -> (u8, bool) { (rs.u8_wrapping_sub(x, y), x < y) }
+pub fn rs.u16_overflowing_sub(x: u16, y: u16) -> (u16, bool) { (rs.u16_wrapping_sub(x, y), x < y) }
+pub fn rs.u32_overflowing_sub(x: u32, y: u32) -> (u32, bool) { (x.wrapping_sub(y), x < y) }
+pub fn rs.u64_overflowing_sub(x: u64, y: u64) -> (u64, bool) { (x.wrapping_sub(y), x < y) }
+pub fn rs.u8_overflowing_mul(x: u8, y: u8) -> (u8, bool) { let w = x.to_u64() * y.to_u64(); (w.to_u8(), w > 255) }
+pub fn rs.u16_overflowing_mul(x: u16, y: u16) -> (u16, bool) { let w = x.to_u64() * y.to_u64(); (w.to_u16(), w > 65535) }
+pub fn rs.u32_overflowing_mul(x: u32, y: u32) -> (u32, bool) { let w = x.to_u64() * y.to_u64(); (w.to_u32(), w > 4294967295) }
+pub fn rs.u64_overflowing_mul(x: u64, y: u64) -> (u64, bool) { let r = x.wrapping_mul(y); let ov = x != 0 && r / x != y; (r, ov) }
+pub fn rs.i32_overflowing_add(x: i32, y: i32) -> (i32, bool) { let w = x.to_i64() + y.to_i64(); (w.to_i32(), w < -2147483648 || w > 2147483647) }
+pub fn rs.i32_overflowing_sub(x: i32, y: i32) -> (i32, bool) { let w = x.to_i64() - y.to_i64(); (w.to_i32(), w < -2147483648 || w > 2147483647) }
+pub fn rs.i32_overflowing_mul(x: i32, y: i32) -> (i32, bool) { let w = x.to_i64() * y.to_i64(); (w.to_i32(), w < -2147483648 || w > 2147483647) }
+pub fn rs.i64_overflowing_add(x: i64, y: i64) -> (i64, bool) { let r = x.wrapping_add(y); (r, ((x ^ r) & (y ^ r)) < 0) }
+pub fn rs.i64_overflowing_sub(x: i64, y: i64) -> (i64, bool) { let r = x.wrapping_sub(y); (r, ((x ^ y) & (x ^ r)) < 0) }
+pub fn rs.i64_overflowing_mul(x: i64, y: i64) -> (i64, bool) { if x == 0 || y == 0 { return (0, false) }; if (x == std.i64.MIN && y == -1) || (y == std.i64.MIN && x == -1) { return (std.i64.MIN, true) }; let r = x.wrapping_mul(y); (r, r / x != y) }
+pub fn rs.u8_isolate_lowest_one(x: u8) -> u8 { x & rs.u8_wrapping_sub(0, x) }
+pub fn rs.u16_isolate_lowest_one(x: u16) -> u16 { x & rs.u16_wrapping_sub(0, x) }
+pub fn rs.u32_isolate_lowest_one(x: u32) -> u32 { x & 0u32.wrapping_sub(x) }
+pub fn rs.u64_isolate_lowest_one(x: u64) -> u64 { x & 0u64.wrapping_sub(x) }
+pub fn rs.i8_isolate_lowest_one(x: i8) -> i8 { x & rs.i8_wrapping_sub(0, x) }
+pub fn rs.i16_isolate_lowest_one(x: i16) -> i16 { x & rs.i16_wrapping_sub(0, x) }
+pub fn rs.i32_isolate_lowest_one(x: i32) -> i32 { x & 0i32.wrapping_sub(x) }
+pub fn rs.i64_isolate_lowest_one(x: i64) -> i64 { x & 0i64.wrapping_sub(x) }
+pub fn rs.u8_checked_add_signed(x: u8, rhs: i8) -> Option<u8> { let v = x.to_i64() + rhs.to_i64(); if v < 0 || v > 255 { .None } else { .Some(v.to_u8()) } }
+pub fn rs.u16_checked_add_signed(x: u16, rhs: i16) -> Option<u16> { let v = x.to_i64() + rhs.to_i64(); if v < 0 || v > 65535 { .None } else { .Some(v.to_u16()) } }
+pub fn rs.u32_checked_add_signed(x: u32, rhs: i32) -> Option<u32> { let v = x.to_i64() + rhs.to_i64(); if v < 0 || v > 4294967295 { .None } else { .Some(v.to_u32()) } }
+pub fn rs.u64_checked_add_signed(x: u64, rhs: i64) -> Option<u64> {
+    if rhs >= 0 { (try x.checked_add(rhs.to_u64())).ok() }
+    else { (try x.checked_sub(0u64.wrapping_sub(rhs.to_u64()))).ok() }
+}
+pub fn rs.u8_bit_width(x: u8) -> u32 { 8 - x.leading_zeros().to_u32() }
+pub fn rs.u16_bit_width(x: u16) -> u32 { 16 - x.leading_zeros().to_u32() }
+pub fn rs.u32_bit_width(x: u32) -> u32 { 32 - x.leading_zeros() }
+pub fn rs.u64_bit_width(x: u64) -> u32 { 64 - x.leading_zeros().to_u32() }
+pub fn rs.u8_midpoint(a: u8, b: u8) -> u8 { ((a.to_u32() + b.to_u32()) / 2).to_u8() }
+pub fn rs.u16_midpoint(a: u16, b: u16) -> u16 { ((a.to_u32() + b.to_u32()) / 2).to_u16() }
+pub fn rs.u32_midpoint(a: u32, b: u32) -> u32 { ((a.to_u64() + b.to_u64()) / 2).to_u32() }
+pub fn rs.u64_midpoint(a: u64, b: u64) -> u64 { ((a ^ b) >> 1) + (a & b) }
+pub fn rs.i8_midpoint(a: i8, b: i8) -> i8 { ((a.to_i32() + b.to_i32()) / 2).to_i8() }
+pub fn rs.i16_midpoint(a: i16, b: i16) -> i16 { ((a.to_i32() + b.to_i32()) / 2).to_i16() }
+pub fn rs.i32_midpoint(a: i32, b: i32) -> i32 { ((a.to_i64() + b.to_i64()) / 2).to_i32() }
+pub fn rs.i64_midpoint(a: i64, b: i64) -> i64 { ((a ^ b) >> 1) + (a & b) }
+pub fn rs.u8_count_zeros(x: u8) -> u32 { 8 - rs.u8_count_ones(x) }
+pub fn rs.u16_count_zeros(x: u16) -> u32 { 16 - rs.u16_count_ones(x) }
+pub fn rs.u32_count_zeros(x: u32) -> u32 { 32 - x.popcount() }
+pub fn rs.u64_count_zeros(x: u64) -> u32 { 64 - x.popcount().to_u32() }
+pub fn rs.i8_count_zeros(x: i8) -> u32 { 8 - rs.i8_count_ones(x) }
+pub fn rs.i16_count_zeros(x: i16) -> u32 { 16 - rs.i16_count_ones(x) }
+pub fn rs.i32_count_zeros(x: i32) -> u32 { 32 - x.to_u32().popcount() }
+pub fn rs.i64_count_zeros(x: i64) -> u32 { 64 - x.to_u64().popcount().to_u32() }
+pub fn rs.i8_overflowing_add(x: i8, y: i8) -> (i8, bool) { let w = x.to_i64() + y.to_i64(); (rs.i8_wrap(w), w < -128 || w > 127) }
+pub fn rs.i8_overflowing_sub(x: i8, y: i8) -> (i8, bool) { let w = x.to_i64() - y.to_i64(); (rs.i8_wrap(w), w < -128 || w > 127) }
+pub fn rs.i8_overflowing_mul(x: i8, y: i8) -> (i8, bool) { let w = x.to_i64() * y.to_i64(); (rs.i8_wrap(w), w < -128 || w > 127) }
+pub fn rs.i16_overflowing_add(x: i16, y: i16) -> (i16, bool) { let w = x.to_i64() + y.to_i64(); (rs.i16_wrap(w), w < -32768 || w > 32767) }
+pub fn rs.i16_overflowing_sub(x: i16, y: i16) -> (i16, bool) { let w = x.to_i64() - y.to_i64(); (rs.i16_wrap(w), w < -32768 || w > 32767) }
+pub fn rs.i16_overflowing_mul(x: i16, y: i16) -> (i16, bool) { let w = x.to_i64() * y.to_i64(); (rs.i16_wrap(w), w < -32768 || w > 32767) }
+pub fn rs.char_len_utf16(c: u32) -> u64 { if c >= 65536 { 2 } else { 1 } }
+pub fn rs.char_encode_utf16(c: u32, mut dst: [u16]) -> [u16] {
+    if c < 65536 {
+        dst[0] = c.to_u16()
+        dst[0..1]
+    } else {
+        let v = c - 65536
+        dst[0] = (0xD800 + (v >> 10)).to_u16()
+        dst[1] = (0xDC00 + (v & 0x3FF)).to_u16()
+        dst[0..2]
+    }
+}
+pub fn rs.char_escape_debug(c: u32) -> rs.Iter<u32> {
+    let s = rs.char_text(c)
+    let out: Vec<u32> = []
+    if c == '\n' { out = ['\\', 'n'] }
+    else if c == '\r' { out = ['\\', 'r'] }
+    else if c == '\t' { out = ['\\', 't'] }
+    else if c == '\\' { out = ['\\', '\\'] }
+    else if c == '\'' { out = ['\\', '\''] }
+    else if c == '"' { out = ['\\', '"'] }
+    else if c >= 32 && c < 127 { out = [c] }
+    else {
+        let esc = "\\u{${s}}"
+        for ch in rs.chars(esc) { out.push(ch) }
+    }
+    rs.Iter.of(move out)
+}
+pub fn rs.u8_checked_shl(x: u8, n: u32) -> Option<u8> { if n >= 8 { .None } else { .Some(x << n.to_u8()) } }
+pub fn rs.u16_checked_shl(x: u16, n: u32) -> Option<u16> { if n >= 16 { .None } else { .Some(x << n.to_u16()) } }
+pub fn rs.u32_checked_shl(x: u32, n: u32) -> Option<u32> { if n >= 32 { .None } else { .Some(x << n) } }
+pub fn rs.u64_checked_shl(x: u64, n: u32) -> Option<u64> { if n >= 64 { .None } else { .Some(x << n.to_u64()) } }
+pub fn rs.u8_checked_shr(x: u8, n: u32) -> Option<u8> { if n >= 8 { .None } else { .Some(x >> n.to_u8()) } }
+pub fn rs.u16_checked_shr(x: u16, n: u32) -> Option<u16> { if n >= 16 { .None } else { .Some(x >> n.to_u16()) } }
+pub fn rs.u32_checked_shr(x: u32, n: u32) -> Option<u32> { if n >= 32 { .None } else { .Some(x >> n) } }
+pub fn rs.u64_checked_shr(x: u64, n: u32) -> Option<u64> { if n >= 64 { .None } else { .Some(x >> n.to_u64()) } }
+pub fn rs.i8_checked_shl(x: i8, n: u32) -> Option<i8> { if n >= 8 { .None } else { .Some(x << n.to_i8()) } }
+pub fn rs.i16_checked_shl(x: i16, n: u32) -> Option<i16> { if n >= 16 { .None } else { .Some(x << n.to_i16()) } }
+pub fn rs.i32_checked_shl(x: i32, n: u32) -> Option<i32> { if n >= 32 { .None } else { .Some(x << n.to_i32()) } }
+pub fn rs.i64_checked_shl(x: i64, n: u32) -> Option<i64> { if n >= 64 { .None } else { .Some(x << n.to_i64()) } }
+pub fn rs.i8_checked_shr(x: i8, n: u32) -> Option<i8> { if n >= 8 { .None } else { .Some(x >> n.to_i8()) } }
+pub fn rs.i16_checked_shr(x: i16, n: u32) -> Option<i16> { if n >= 16 { .None } else { .Some(x >> n.to_i16()) } }
+pub fn rs.i32_checked_shr(x: i32, n: u32) -> Option<i32> { if n >= 32 { .None } else { .Some(x >> n.to_i32()) } }
+pub fn rs.i64_checked_shr(x: i64, n: u32) -> Option<i64> { if n >= 64 { .None } else { .Some(x >> n.to_i64()) } }
+pub fn rs.u8_trailing_ones(x: u8) -> u32 { rs.u8_trailing_zeros(~x) }
+pub fn rs.u16_trailing_ones(x: u16) -> u32 { rs.u16_trailing_zeros(~x) }
+pub fn rs.u32_trailing_ones(x: u32) -> u32 { (~x).trailing_zeros() }
+pub fn rs.u64_trailing_ones(x: u64) -> u32 { (~x).trailing_zeros().to_u32() }
+pub fn rs.i8_trailing_ones(x: i8) -> u32 { rs.u8_trailing_zeros(~x.to_u8()) }
+pub fn rs.i16_trailing_ones(x: i16) -> u32 { rs.u16_trailing_zeros(~x.to_u16()) }
+pub fn rs.i32_trailing_ones(x: i32) -> u32 { (~x.to_u32()).trailing_zeros() }
+pub fn rs.i64_trailing_ones(x: i64) -> u32 { (~x.to_u64()).trailing_zeros().to_u32() }
+pub fn rs.u8_saturating_add_signed(x: u8, rhs: i8) -> u8 { std.num.clamp(x.to_i64() + rhs.to_i64(), 0, 255).to_u8() }
+pub fn rs.u16_saturating_add_signed(x: u16, rhs: i16) -> u16 { std.num.clamp(x.to_i64() + rhs.to_i64(), 0, 65535).to_u16() }
+pub fn rs.u32_saturating_add_signed(x: u32, rhs: i32) -> u32 { std.num.clamp(x.to_i64() + rhs.to_i64(), 0, 4294967295).to_u32() }
+pub fn rs.u64_saturating_add_signed(x: u64, rhs: i64) -> u64 {
+    if rhs >= 0 { x.saturating_add(rhs.to_u64()) }
+    else { x.saturating_sub(0u64.wrapping_sub(rhs.to_u64())) }
+}
+pub fn rs.u8_is_multiple_of(a: u8, b: u8) -> bool { if b == 0 { a == 0 } else { a % b == 0 } }
+pub fn rs.u16_is_multiple_of(a: u16, b: u16) -> bool { if b == 0 { a == 0 } else { a % b == 0 } }
+pub fn rs.u32_is_multiple_of(a: u32, b: u32) -> bool { if b == 0 { a == 0 } else { a % b == 0 } }
+pub fn rs.u8_next_multiple_of(a: u8, b: u8) -> u8 { let r = a % b; if r == 0 { a } else { a + (b - r) } }
+pub fn rs.u16_next_multiple_of(a: u16, b: u16) -> u16 { let r = a % b; if r == 0 { a } else { a + (b - r) } }
+pub fn rs.u32_next_multiple_of(a: u32, b: u32) -> u32 { let r = a % b; if r == 0 { a } else { a + (b - r) } }
+pub fn rs.u64_next_multiple_of(a: u64, b: u64) -> u64 { let r = a % b; if r == 0 { a } else { a + (b - r) } }

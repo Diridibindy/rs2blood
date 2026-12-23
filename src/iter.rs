@@ -67,6 +67,25 @@ fn over<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, s: &str, et: Ty<'tcx>, how: How, rev: bo
         return;
     }
     let i = f.t("i");
+    // Avoid chained slice-indexing `arr[lo..hi][i]` when mutating, which Blood rejects as a computed place.
+    if how == How::Mut && s.ends_with(']') && s.contains("..") {
+        if let Some(open) = s.rfind('[') {
+            let base_s = &s[..open];
+            let inner = &s[open + 1..s.len() - 1];
+            if let Some((lo, hi)) = inner.split_once("..") {
+                if !hi.starts_with('=') {
+                    let lo_s = if lo.is_empty() { "0".to_string() } else { lo.to_string() };
+                    let hi_s = if hi.is_empty() { format!("{base_s}.len()") } else { hi.to_string() };
+                    f.in_loop(label, format!("for {i} in {lo_s}..{hi_s}"), |f| {
+                        let ix = if rev { format!("{hi_s} - 1 - ({i} - {lo_s})") } else { i.clone() };
+                        let place = if rev { let j = f.t("j"); f.emit(format!("let {j} = {ix}")); format!("{base_s}[{j}]") } else { format!("{base_s}[{i}]") };
+                        k(f, V::place(place));
+                    });
+                    return;
+                }
+            }
+        }
+    }
     f.in_loop(label, format!("for {i} in 0..{s}.len()"), |f| {
         let ix = if rev { format!("{s}.len() - 1 - {i}") } else { i.clone() };
         let place = if rev { let j = f.t("j"); f.emit(format!("let {j} = {ix}")); format!("{s}[{j}]") } else { format!("{s}[{i}]") };

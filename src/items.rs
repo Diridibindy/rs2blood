@@ -73,7 +73,20 @@ pub fn needs(cx: &Cx<'_>, known_cx: &HashSet<String>, known_io: &HashSet<String>
             for a in self.tr.expr_adjustments(e) { if let (ty::adjustment::Adjust::Deref(_), K::Rc | K::Weak) = (&a.kind, self.cx.kind(t)) { self.c = true; } t = a.target; }
             match e.kind {
                 ExprKind::Unary(hir::UnOp::Deref, x) => if matches!(self.cx.kind(self.tr.expr_ty_adjusted(x)), K::Rc | K::Weak) { self.c = true; },
-                ExprKind::Call(..) | ExprKind::MethodCall(..) => if let Some(d) = self.cx.callee(self.tr, e) { if !self.cx.ours(d) && matches!(self.cx.short(d).as_str(), "Rc::new" | "Arc::new" | "Rc::new_cyclic" | "Weak::upgrade" | "Rc::strong_count" | "Arc::strong_count" | "Rc::try_unwrap" | "Rc::get_mut" | "Arc::get_mut" | "Rc::make_mut" | "Arc::make_mut" | "Arc::new_cyclic") { let t = self.tr.expr_ty(e); if self.cx.kind(t) != K::Str && self.cx.kind(t) != K::Vec { self.c = true; } } },
+                ExprKind::Call(_, args) | ExprKind::MethodCall(_, _, args, _) => if let Some(d) = self.cx.callee(self.tr, e) {
+                    if !self.cx.ours(d) {
+                        let k = self.cx.short(d);
+                        if matches!(k.as_str(), "Rc::new" | "Arc::new" | "Rc::new_cyclic" | "Weak::upgrade" | "Rc::strong_count" | "Arc::strong_count" | "Rc::try_unwrap" | "Rc::get_mut" | "Arc::get_mut" | "Rc::make_mut" | "Arc::make_mut" | "Arc::new_cyclic") {
+                            let t = self.tr.expr_ty(e);
+                            if self.cx.kind(t) != K::Str && self.cx.kind(t) != K::Vec { self.c = true; }
+                        } else if matches!(k.as_str(), "AsRef::as_ref" | "Rc::as_ref" | "Arc::as_ref" | "Deref::deref") {
+                            let recv = match e.kind { ExprKind::MethodCall(_, r, ..) => Some(r), _ => args.first() };
+                            if recv.and_then(|r| self.tr.expr_ty_opt(r)).is_some_and(|rt| matches!(self.cx.kind(rt.peel_refs()), K::Rc | K::Weak)) {
+                                self.c = true;
+                            }
+                        }
+                    }
+                },
                 _ => {}
             }
             if let ExprKind::Path(ref q) = e.kind { if let Res::Def(_, d) = self.tr.qpath_res(q, e.hir_id) { self.hit(d); if !self.cx.ours(d) && matches!(self.cx.tcx.def_kind(d), DefKind::AssocFn) && matches!(self.cx.short(d).as_str(), "Rc::new" | "Arc::new" | "Weak::upgrade") { self.c = true; } } }
@@ -242,11 +255,12 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
             // Text and slices behind references are the struct's own copy here.
             let s = match t.kind() { ty::Ref(_, u, m) if !m.is_mut() && matches!(u.kind(), ty::Slice(_)) => { let s = self.cx.ty(t, env); format!("Vec<{}>", &s[1..s.len() - 1]) } _ => self.cx.ty(t, env) };
             let s = if let (K::Opt, ty::Adt(_, a)) = (self.cx.kind(t), t.kind()) { match a.types().next().unwrap().kind() { ty::Ref(_, u, _) if matches!(u.kind(), ty::Slice(_)) => { let s = self.cx.ty(t, env); format!("Option<Vec<{}>>", &s[8..s.len() - 2]) } _ => s } } else { s };
-            Some((field(f.name.as_str()), s.replace("view str", "str")))
+            Some((field(f.name.as_str()), if s.starts_with("fn(") { s } else { s.replace("view str", "str") }))
         }).collect()
     }
 
     fn struct_(&self, d: DefId) -> String {
+        self.set_fn(d);
         let a = self.cx.tcx.adt_def(d);
         if let Some(t) = flags_type(self.cx, d) { return include_str!("flags.txt").replace("@N", &self.cx.name(d).1).replace("@T", &self.cx.ty(t, ty::TypingEnv::non_body_analysis(self.cx.tcx, d))).trim_end().to_string(); }
         let args = ty::GenericArgs::identity_for_item(self.cx.tcx, d);
@@ -258,6 +272,7 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
     }
 
     fn enum_(&self, d: DefId) -> String {
+        self.set_fn(d);
         let tcx = self.cx.tcx;
         let a = tcx.adt_def(d);
         let args = ty::GenericArgs::identity_for_item(tcx, d);
@@ -288,6 +303,12 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
         let ts = self.cx.ty(t, env);
         let ts = ts.strip_prefix("view ").map(|s| s.to_string()).unwrap_or(ts);
         let ts = if let ty::Ref(_, u, _) = t.kind() { if let ty::Slice(_) = u.kind() { array_type(&v, &ts) } else { ts } } else { ts };
+        if matches!(tcx.def_kind(d), DefKind::AssocConst) {
+            let g = self.cx.generics(d);
+            if !g.is_empty() {
+                return format!("fn {}{g}() -> {} {{ {v} }}", self.cx.name(d).1, const_ret(ts));
+            }
+        }
         format!("const {}: {ts} = {v}", self.cx.name(d).1)
     }
 
@@ -325,7 +346,7 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
             let v = if let ExprKind::Call(_, [x]) = Fx::unblock(b).kind { let mut f = Fx::new(self.cx, id); f.nested(|f| crate::call::call_fn(f, x, vec![])).at(1) } else { "rt.todo(\"lazy static\")".into() };
             (self.cx.ty(u, env), v)
         } else { (self.cx.ty(t, env), self.init(id, t)) };
-        let v = if v.contains("mut cx") { let r = self.cx.gap("global that needs the context", tcx.def_span(d)); format!("rt.todo({})", crate::lit::str_lit(&r)) } else { v };
+        let v = if v.contains("mut cx") || v.contains("cx.") { let r = self.cx.gap("global that needs the context", tcx.def_span(d)); format!("rt.todo({})", crate::lit::str_lit(&r)) } else { v };
         self.cx.statics.borrow_mut().push((ns, n.replace('.', "_").to_lowercase(), ts, v));
     }
 
@@ -448,6 +469,7 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
                 ty::AssocKind::Fn { .. } => {
                     if a.defaultness(tcx).has_value() { if poly(self.cx, a.def_id) { self.cx.gap("default trait method with type parameters", tcx.def_span(a.def_id)); continue; } if let Some(l) = a.def_id.as_local() { out.push(self.func(l, Some(&n), true)); continue; } }
                     if poly(self.cx, a.def_id) { continue; }
+                    self.cx.owner.set(Some(a.def_id));
                     let sig = self.cx.sig(a.def_id);
                     let names = tcx.fn_arg_idents(a.def_id);
                     let mut dg = vec![];
@@ -464,7 +486,19 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
                     out.push(h);
                     }
                 }
-                ty::AssocKind::Const { .. } => { let t = tcx.type_of(a.def_id).instantiate_identity().skip_norm_wip(); out.push(format!("fn {n}() -> {}", const_ret(self.cx.strip_view(self.cx.ty(t, env))))); }
+                ty::AssocKind::Const { .. } => {
+                    let t = tcx.type_of(a.def_id).instantiate_identity().skip_norm_wip();
+                    let rt = const_ret(self.cx.strip_view(self.cx.ty(t, env)));
+                    if a.defaultness(tcx).has_value() {
+                        if let Some(l) = a.def_id.as_local() {
+                            self.set_fn(a.def_id);
+                            let v = self.init(l, t);
+                            out.push(format!("fn {n}() -> {rt} {{ {v} }}"));
+                            continue;
+                        }
+                    }
+                    out.push(format!("fn {n}() -> {rt}"));
+                }
                 ty::AssocKind::Type { .. } => { self.cx.gap("associated type in a trait", tcx.def_span(a.def_id)); }
             }
         }
@@ -561,11 +595,19 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
                     }
                 }
                 let g = self.cx.generics(d);
-                if matches!(st.kind(), ty::Param(_)) { self.cx.gap("blanket impl of our trait", tcx.def_span(d)); return; }
-                if g.is_empty() { self.cx.dyns.borrow_mut().insert(self.cx.abs(|| format!("impl\t{}\t{}\t{}", self.cx.qual(tr.def_id), self.cx.dyn_variant(st, env), self.cx.strip_view(self.cx.ty(st, env))))); }
-                // `String` and `&str` impls are one impl here.
-                if !self.impls.insert(format!("{} for {}", self.cx.qual(tr.def_id), self.cx.strip_view(self.cx.ty(st, env)))) { return; }
-                let s = format!("impl{g} {} for {} {{\n{}\n}}", self.cx.trait_text(tr, env), self.cx.strip_view(self.cx.ty(st, env)), out.join("\n"));
+                if matches!(st.peel_refs().kind(), ty::Param(_)) { self.cx.gap("blanket impl of our trait", tcx.def_span(d)); return; }
+                let st_blood = self.cx.ty(st, env).replace("view ", "");
+                let st_abs = self.cx.abs(|| self.cx.ty(st, env)).replace("view ", "");
+                if st_blood.starts_with(['[', '(', '&']) || st_blood.contains("fn(") || st_blood == "rt.Opaque" {
+                    self.cx.gap(format!("impl of our trait for non-named type {st_blood}"), tcx.def_span(d));
+                    return;
+                }
+                if g.is_empty() { self.cx.dyns.borrow_mut().insert(self.cx.abs(|| format!("impl\t{}\t{}\t{st_abs}", self.cx.qual(tr.def_id), self.cx.dyn_variant(st, env)))); }
+                // `String`/`&str`, `u128`/`u64`, and distinct std iterators mapping to `rs.Iter` share one Blood impl.
+                let tr_abs = self.cx.abs(|| self.cx.qual(tr.def_id));
+                let st_head = st_abs.split('<').next().unwrap_or(&st_abs);
+                if !self.impls.insert(format!("{tr_abs} for {st_head}")) { return; }
+                let s = format!("impl{g} {} for {} {{\n{}\n}}", self.cx.trait_text(tr, env), st_blood, out.join("\n"));
                 self.push(ns, s);
                 return;
             }
@@ -578,11 +620,18 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
                 "Default" if items.iter().any(|i| self.cx.needs_cx.borrow().contains(&i.to_def_id()) || self.cx.needs_io.borrow().contains(&i.to_def_id())) => {}
                 "PartialEq" | "Ord" | "Default" => {
                     if tn == "PartialEq" && tr.args.types().nth(1).unwrap() != st { } else {
+                        let st_blood = self.cx.ty(st, env).replace("view ", "");
+                        let st_abs = self.cx.abs(|| self.cx.ty(st, env)).replace("view ", "");
+                        if st_blood.starts_with(['[', '(', '&']) || st_blood.contains("fn(") || st_blood == "rt.Opaque" || st.is_ref() {
+                            return;
+                        }
                         let bt = match tn.as_str() { "PartialEq" => "Eq", x => x }.to_string();
+                        let st_head = st_abs.split('<').next().unwrap_or(&st_abs);
+                        if !self.impls.insert(format!("{bt} for {st_head}")) { return; }
                         let mut out = vec![];
                         for i in items { let n = tcx.item_name(i.to_def_id()).to_string(); if matches!(n.as_str(), "eq" | "cmp" | "default") { out.push(self.func(i, Some(&n), true)); } }
-                        if tn == "Ord" { out.push(format!("fn unordered(v: {}) -> bool {{ false }}", self.cx.ty(st, env))); }
-                        let s = format!("impl{} {bt} for {} {{\n{}\n}}", self.cx.generics(d), self.cx.ty(st, env), out.join("\n"));
+                        if tn == "Ord" { out.push(format!("fn unordered(v: {}) -> bool {{ false }}", st_blood)); }
+                        let s = format!("impl{} {bt} for {} {{\n{}\n}}", self.cx.generics(d), st_blood, out.join("\n"));
                         self.push(ns, s);
                         return;
                     }
