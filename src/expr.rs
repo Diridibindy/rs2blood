@@ -176,6 +176,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         if v.seq == 8 { return self.todo("mutable reference in a Result", e).s; }
         if matches!(t.kind(), ty::Param(_)) && v.place && v.s.contains(['[', '.']) { return crate::call::own(&v); }
         if self.copy(t) || !v.place || t.is_never() { return v.at(1); }
+        if v.view && self.ty(t).starts_with("fn(") || self.ty(t).starts_with("fn(") && v.s.chars().all(|c| c.is_alphanumeric() || c == '_') { return v.s; }
         if v.view || self.cx.rust_copy(t, self.env) { return crate::call::own(&v); }
         if self.cx.fn_bound(t, self.owner).is_some() { return v.s; }
         format!("move {}", v.s)
@@ -287,6 +288,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
                 let (from, to) = (self.aty(x), self.ety(e));
                 if self.cx.kind(to) == K::Rc { return match self.rc_dyn(x, from, to) { Some(v) => v, None => self.ex(x, typed) }; }
                 if self.cx.kind(to) == K::Box { let v = self.ex(x, typed); return self.unsize(v, from, to); }
+                if self.cx.kind(from) == K::Ordering { let v = self.ex(x, false); return cast(&V::atom(format!("rs.cmp_int({})", v.at(1))), self.cx.tcx.types.i32, to); }
                 if from.is_enum() && matches!(from.kind(), ty::Adt(a, _) if self.cx.ours(a.did())) { let v = self.ex(x, false); return cast(&V::atom(format!("{}.discr()", v.post())), self.cx.tcx.types.i64, to); }
                 if matches!(from.kind(), ty::FnDef(..) | ty::Closure(..) | ty::FnPtr(..)) || from.is_raw_ptr() || to.is_raw_ptr() { return if from.is_raw_ptr() || to.is_raw_ptr() { self.todo("raw pointer cast", e) } else { self.ex(x, typed) }; }
                 let v = self.ex(x, false);
@@ -298,6 +300,8 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
             ExprKind::Repeat(x, _) => {
                 let n = match self.ety(e).kind() { ty::Array(_, n) => n.try_to_target_usize(self.cx.tcx).unwrap_or(0), _ => 0 };
                 let v = self.val(x, typed);
+                let t = self.ety(x);
+                if n > 0 && n <= 64 && !self.copy(t) { return V::atom(format!("[{}]", vec![v; n as usize].join(", "))); }
                 V::atom(if n == 0 { "[]".into() } else { format!("[{v}; {n}]") })
             }
             ExprKind::Struct(q, fs, tail) => self.struct_(q, fs, tail, e),
@@ -859,8 +863,12 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         let ex = if fails { format!("fail {c}") } else if ret == "break" { format!("{ret} {}.Err({c})", self.ty(self.ret_ty)) } else { format!("{ret} .Err({c})") };
         let b = self.body(|f| f.exit(from_r, ex));
         let b = if b.contains('\n') { format!("{{\n{b}\n}}") } else { b };
-        let unit = self.ety(e).is_unit();
-        V::bin(format!("match {} {{\n.Ok({}) => {}\n.Err(e) => {b}\n}}", if v.place { format!("move {}", v.s) } else { v.at(1) }, if unit { "_" } else { "v" }, if unit { "()" } else { "v" }), 0)
+        let et = self.ety(e);
+        let unit = et.is_unit();
+        let ok = if unit { "()" } else if self.copy(et) || et.is_ref() || self.ty(et).contains("view ") { "v" } else { "move v" };
+        let m = V::bin(format!("match {} {{\n.Ok({}) => {ok}\n.Err(e) => {b}\n}}", if v.place { format!("move {}", v.s) } else { v.at(1) }, if unit { "_" } else { "v" }), 0);
+        if crate::lend::mut_out(self.cx, t).is_some() { let n = self.t("m"); self.emit(format!("let {n} = {}", m.s)); return V { seq: 3, ..V::place(format!("{n}[0]")) }; }
+        m
     }
 }
 

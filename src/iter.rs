@@ -35,10 +35,31 @@ fn indexable<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, e: E<'tcx>) -> (String, Ty<'tcx>) {
 }
 
 /// An owned element, ready for `push`.
+/// A place standing for `&mut T` as the slice of one item that a value of that type is.
+pub fn slice_of(v: &V, t: Ty<'_>) -> Option<String> {
+    let ty::Ref(_, u, m) = t.kind() else { return None };
+    if !m.is_mut() || matches!(u.kind(), ty::Slice(_) | ty::Str) || !v.place || !v.s.ends_with(']') { return None; }
+    if v.seq == 3 { return v.s.strip_suffix("[0]").map(str::to_string); }
+    let i = crate::expr::open(&v.s);
+    let (b, ix) = (&v.s[..i], &v.s[i + 1..v.s.len() - 1]);
+    if ix.contains("..") { return None; }
+    Some(if v.seq == 2 { format!("{b}[{ix}..{ix} + 1]") } else { format!("{b}.slice_mut({ix}, {ix} + 1)") })
+}
+
+/// A borrowed item has to say so before a container takes it.
+pub fn held<'tcx>(f: &mut Fx<'_, 'tcx>, s: String, t: Ty<'tcx>) -> String {
+    let ts = f.ty(t);
+    if !ts.starts_with("view ") || f.k(t) == K::Str || s.starts_with("rt.todo") { return s; }
+    let n = f.t("v");
+    f.emit(format!("let {n}: {ts} = {s}"));
+    n
+}
+
 pub fn own_v<'tcx>(f: &Fx<'_, 'tcx>, v: &V, t: Ty<'tcx>) -> String {
     let t = f.cx.norm(t, f.env);
     if !v.parts.is_empty() { if let ty::Tuple(ts) = t.kind() { return format!("({})", v.parts.iter().zip(ts.iter()).map(|(v, t)| own_v(f, v, t)).collect::<Vec<_>>().join(", ")); } }
     if f.copy(t) && !t.is_ref() { return v.at(1); }
+    if let Some(s) = slice_of(v, t) { return s; }
     if let ty::Ref(_, u, _) = t.kind() { return if f.k(u) == K::Str { crate::call::own_str(v) } else { v.at(1) }; }
     if v.place { return if v.view { crate::call::own(&v) } else { format!("move {}", v.s) }; }
     v.at(1)
@@ -754,8 +775,8 @@ fn add<'tcx>(f: &mut Fx<'_, 'tcx>, out: &str, t: Ty<'tcx>, item: Ty<'tcx>, v: &V
         (g(0), g(1))
     };
     Some(match f.k(t) {
-        K::Vec | K::Slice => { let s = own_v(f, v, item); format!("{out}.push({s})") }
-        K::Deque => { let s = own_v(f, v, item); format!("{out}.push_back({s})") }
+        K::Vec | K::Slice => { let s = own_v(f, v, item); let s = held(f, s, item); format!("{out}.push({s})") }
+        K::Deque => { let s = own_v(f, v, item); let s = held(f, s, item); format!("{out}.push_back({s})") }
         K::Str => if item.peel_refs().is_char() { format!("{out}.push(std.text.from_scalar({}))", v.s) } else { format!("{out}.push({})", v.s) },
         K::Map | K::BMap => { let (a, b) = kv(f); format!("{out}.insert({a}, {b})") }
         K::Set | K::BSet => { let s = own_v(f, v, item); format!("{out}.insert({s})") }

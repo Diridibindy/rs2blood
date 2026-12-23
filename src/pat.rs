@@ -319,6 +319,9 @@ fn moves<'tcx>(f: &Fx<'_, 'tcx>, ps: &[P<'tcx>]) -> bool {
     b.iter().any(|(id, p)| { let t = f.cx.norm(f.tr.node_type(*id), f.env); !byref(f, p) && !t.is_ref() && !f.copy(t) })
 }
 
+/// Binds a `&mut T` that is written through.
+pub fn names_mut<'tcx>(f: &Fx<'_, 'tcx>, p: P<'tcx>) -> bool { let mut b = vec![]; bindings(p, &mut b); b.iter().any(|(id, _)| f.tr.node_type(*id).ref_mutability().is_some_and(|m| m.is_mut()) && f.mutated.contains(id)) }
+
 pub fn mutating<'tcx>(f: &Fx<'_, 'tcx>, p: P<'tcx>) -> bool {
     let mut b = vec![];
     bindings(p, &mut b);
@@ -344,7 +347,7 @@ pub fn is_text<'tcx>(f: &mut Fx<'_, 'tcx>, init: E<'tcx>, p: P<'tcx>) -> String 
         }
     }
     let x = strip(f, init);
-    if mutating(f, p) {
+    if mutating(f, p) || as_mut(f, init, p) {
         let (v, t) = f.mut_place(init, true);
         if v.place { if let Some(c) = f.payload(p, &v, t) { return if c.is_empty() { "true".into() } else { c.join(" && ") }; } }
         let r = f.cx.gap("mutable payload in a condition chain", init.span);
@@ -446,7 +449,7 @@ fn checkout<'tcx>(f: &mut Fx<'_, 'tcx>, place: &str, t: Ty<'tcx>, p: P<'tcx>, ds
         test = full;
         for (_, n) in &names { lines.push(format!("let {n} = {n}")); }
     } else {
-        let gone = if f.k(t) == K::Opt { Some(".None".to_string()) } else { adt.variants().iter().find(|v| v.fields.is_empty()).map(|v| format!(".{}", kw(v.name.as_str()))).or_else(|| f.cx.hole(t, f.env)) };
+        let gone = if f.k(t) == K::Opt { Some(".None".to_string()) } else { adt.variants().iter().find(|v| v.fields.is_empty()).map(|v| format!(".{}", kw(v.name.as_str()))).or_else(|| f.cx.hole(t.peel_refs(), f.env)) };
         let take = match gone { Some(g) => format!("std.mem.replace(mut {place}, {g})"), None if !place.contains('[') => format!("move {place}"), None => { f.cx.gap("write through an element's enum payload, no empty variant", p.span); return None; } };
         lines.push(format!("let {full} = {take} else {{\nreturn rt.panic(\"payload\")\n}}"));
         test = if named { format!("{name} {{ .. }}") } else { format!("{name}({})", vec!["_"; names.len()].join(", ")) };
@@ -457,6 +460,11 @@ fn checkout<'tcx>(f: &mut Fx<'_, 'tcx>, place: &str, t: Ty<'tcx>, p: P<'tcx>, ds
     let ends = b.lines().last().is_some_and(|l| ["return", "break", "continue", "fail "].iter().any(|k| l.starts_with(k)));
     if ends { lines.push(b); } else if dst == Dst::Val { let o = f.t("out"); lines.push(format!("let {o} = {{\n{b}\n}}\n{put}\n{o}")); } else { lines.push(b); lines.push(put); }
     Some((test, lines.join("\n")))
+}
+
+/// `Some(x)` over `place.as_mut()`: the payload has to step out before it can be written.
+fn as_mut<'tcx>(f: &Fx<'_, 'tcx>, init: E<'tcx>, p: P<'tcx>) -> bool {
+    crate::slot::opt_mut(f, init) && !std::ptr::eq(strip(f, init), Fx::unblock(init)) && { let mut b = vec![]; bindings(p, &mut b); b.iter().any(|(id, _)| f.mutated.contains(id)) }
 }
 
 /// `if let Some(x) = &mut place { .. }` whose body writes `x`.
@@ -510,10 +518,16 @@ pub fn match_text<'tcx>(f: &mut Fx<'_, 'tcx>, s: E<'tcx>, arms: &'tcx [hir::Arm<
     let mut v = crate::stdmap::named(f, v, t);
     let pats: Vec<P<'tcx>> = arms.iter().map(|a| a.pat).collect();
     let mv = moves(f, &pats) && v.place;
-    if v.place && !mv && v.s.contains('[') && !f.copy(t) && !pats.iter().any(|p| mutating(f, p)) && f.k(t) != K::Str {
+    if v.place && !mv && v.s.contains(['[', '(']) && !f.copy(t) && !pats.iter().any(|p| mutating(f, p)) && f.k(t) != K::Str {
         let n = f.t("of");
         let ts = f.ty(t.peel_refs());
         f.emit(format!("let {n}: view {ts} = {}", v.s));
+        v = V::place(n);
+    } else if !v.place && t.is_ref() && v.s.ends_with(['?', ')']) && !v.s.starts_with("rt.") && f.ty(t).starts_with("view ") && f.k(t) != K::Str && !f.copy(t.peel_refs()) {
+        // A payload can be handed on only when its owner has a name.
+        let n = f.t("of");
+        let ts = f.ty(t);
+        f.emit(format!("let {n}: {ts} = {}", v.at(1)));
         v = V::place(n);
     }
     let mut out = vec![];
@@ -610,7 +624,7 @@ pub fn let_else<'tcx>(f: &mut Fx<'_, 'tcx>, p: P<'tcx>, init: E<'tcx>, els: &'tc
         }
     }
     let x = strip(f, init);
-    if mutating(f, p) {
+    if mutating(f, p) || as_mut(f, init, p) {
         let n = f.opens.len();
         let (v, t) = f.mut_place(init, true);
         if v.place { if let Some(c) = f.payload(p, &v, t) { let u = f.body(|f| { f.undo(n); f.emit(e.clone()) }); f.emit(format!("if !({}) {{\n{u}\n}}", c.join(" && "))); return; } }
@@ -742,6 +756,17 @@ fn let_name<'tcx>(f: &mut Fx<'_, 'tcx>, id: HirId, name: &str, t: Ty<'tcx>, init
             return;
         }
         let v = f.ex(i, true);
+        // Text that a call reads through `&mut self` would keep its owner busy.
+        if f.k(u) == K::Str && !v.place {
+            let mut c = i;
+            loop { match c.kind { ExprKind::Match(x, _, hir::MatchSource::TryDesugar(_)) => { if let ExprKind::Call(_, [x]) = x.kind { c = Fx::unblock(x); } else { break; } } _ => break } }
+            if matches!(c.kind, ExprKind::MethodCall(..)) && f.cx.ours_call(f.tr, c) && f.cx.callee(f.tr, c).is_some_and(|d| f.cx.sig(d).inputs().first().is_some_and(|t| t.ref_mutability().is_some_and(|m| m.is_mut()))) {
+                let n = f.declare(id, name, false);
+                f.emit(format!("let {n}: str = {}", crate::call::own_str(&v)));
+                return;
+            }
+        }
+        if v.place && matches!(f.k(u), K::Lock | K::Cell) { let v = stable(f, v); let v = V { s: crate::facts::writable(&v.s), view: false, ..v }; f.bind(id, v); return; }
         if v.place && f.mode.contains("alias") && !f.copy(u) { let v = stable(f, v); f.bind(id, v); return; }
         if f.copy(u) { let n = f.declare(id, name, false); let ts = f.ty(u); f.emit(format!("let {n}: {ts} = {}", v.at(1))); return; }
         let ts = f.ty(t);

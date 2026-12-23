@@ -79,7 +79,7 @@ pub fn ours<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>, d: DefId) -> String {
     let half = f.half.take();
     let kept = f.cx.kept(d);
     let over = half.as_ref().and_then(|h| h.2.clone()).or(over);
-    if let Some(h) = &half { out = h.1.clone(); }
+    if let Some(h) = &half { out = h.1.clone(); if !method { if let Some(r) = &h.2 { out.insert(0, if inputs[0].ref_mutability().is_some_and(|m| m.is_mut()) { format!("mut {r}") } else { r.clone() }); } } }
     for (i, a) in args.iter().enumerate() {
         if method && i == 0 || half.is_some() { continue; }
         if kept.get(i) == Some(&true) { let s = f.val(a, false); out.push(format!("mut {s}")); continue; }
@@ -321,7 +321,12 @@ pub fn value<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>) -> V {
         if let Some(x) = b.expr { let (stmts, _) = (b.stmts, ()); for s in stmts { f.stmt_pub(s); } return value(f, x); }
     }
     let t = f.ety(e);
-    if t.is_unit() || t.is_never() { f.tail(e, crate::fx::Dst::Unit); return V::atom("()"); }
+    if t.is_unit() || t.is_never() {
+        f.tail(e, crate::fx::Dst::Unit);
+        // A closing panic is the value, so that it takes the type its place needs.
+        if t.is_never() { if let Some(l) = f.lines.last().and_then(|l| l.strip_prefix("rt.panic<()>(")) { let v = V::atom(format!("rt.panic({l}")); f.lines.pop(); return v; } }
+        return V::atom("()");
+    }
     let v = f.ex(e, false);
     if v.place && !f.copy(f.aty(e)) && !f.aty(e).is_ref() { return V { s: format!("move {}", v.s), p: 1, ..V::default() }; }
     v

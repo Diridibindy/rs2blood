@@ -95,7 +95,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
     /// Tests `p` against the place `v: t` and lends the payload its bindings write through.
     pub fn payload(&mut self, p: &'tcx hir::Pat<'tcx>, v: &V, t: Ty<'tcx>) -> Option<Vec<String>> {
         let p = { let mut p = p; while let PatKind::Ref(q, ..) | PatKind::Deref(q) = p.kind { p = q; } p };
-        if !crate::pat::mutating(self, p) || matches!(p.kind, PatKind::Binding(..)) { return Some(crate::pat::conds(self, p, v)); }
+        if matches!(p.kind, PatKind::Wild | PatKind::Binding(..)) || !crate::pat::mutating(self, p) && !crate::pat::names_mut(self, p) { return Some(crate::pat::conds(self, p, v)); }
         let t = match t.kind() { ty::Ref(_, u, _) => u, _ => t };
         let (d, name, var, subs) = crate::pat::parts(self, p)?;
         let ty::Adt(adt, args) = t.kind() else { return None };
