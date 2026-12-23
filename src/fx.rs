@@ -614,6 +614,10 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
     pub fn bind(&mut self, id: HirId, v: V) { self.locals.insert(id, Local { v, iter: false }); }
 
     /// Declares a local called after the Rust one.
+    pub fn own_local(&self, id: HirId) -> bool {
+        self.mode.contains("text") && self.k(self.tr.node_type(id)) == K::Str && matches!(self.cx.tcx.hir_node(id), hir::Node::Pat(hir::Pat { kind: hir::PatKind::Binding(hir::BindingMode(_, hir::Mutability::Mut), ..), .. }))
+    }
+
     pub fn declare(&mut self, id: HirId, name: &str, view: bool) -> String {
         // Destructuring assignment names every part `lhs`.
         // Blood treats Uppercase identifiers as types/variants, never locals.

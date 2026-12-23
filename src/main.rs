@@ -13,6 +13,7 @@ mod dyns;
 mod expr;
 mod facts;
 mod fx;
+mod graph;
 mod items;
 mod iter;
 mod lend;
@@ -77,7 +78,7 @@ impl Callbacks for Tr {
         for e in std::fs::read_dir(&self.out).into_iter().flatten().flatten() { if e.path() != dir { for l in lines(&e.path().join("needs.tsv")) { if l.len() > 1 && l[0] == "mut" { known_mut.insert(l[1].clone()); } } } }
         let mut owns = HashSet::new();
         for e in std::fs::read_dir(&modes_dir).into_iter().flatten().flatten() { for l in lines(&e.path()) { if l.len() > 1 && l[1] == "own" { owns.insert(l[0].clone()); } } }
-        let modes: HashMap<String, String> = lines(&modes_dir.join(format!("{krate}.tsv"))).into_iter().filter(|l| l.len() > 1).map(|l| (l[0].clone(), l[1].clone())).collect();
+        let modes: HashMap<String, String> = lines(&modes_dir.join(format!("{krate}.tsv"))).into_iter().filter(|l| l.len() > 1).fold(HashMap::new(), |mut m, l| { let e: &mut String = m.entry(l[0].clone()).or_default(); if !e.is_empty() { e.push(','); } e.push_str(&l[1]); m });
         let mut adt_counts: HashMap<String, usize> = HashMap::new();
         for item in tcx.hir_crate_items(()).free_items() {
             if matches!(tcx.def_kind(item.owner_id), rustc_hir::def::DefKind::Struct | rustc_hir::def::DefKind::Enum) {
@@ -123,6 +124,7 @@ impl Callbacks for Tr {
         let mut g = String::new();
         for x in cx.gaps.borrow().iter() { let _ = writeln!(g, "{}\t{}\t{}", x.cat, x.func, x.loc); }
         std::fs::write(dir.join("gaps.tsv"), &g).unwrap();
+        std::fs::write(dir.join("calls.tsv"), graph::calls(&cx)).unwrap();
         std::fs::write(dir.join("defaults.tsv"), cx.defaults.borrow().iter().map(|(a, b)| format!("{a}\t{}\n", b.replace('\t', " ").replace('\n', "\u{1}"))).collect::<String>()).unwrap();
         let own = format!("{name}.");
         let hs: Vec<String> = cx.holes.borrow().iter().filter(|h| !had.contains(*h) || h.starts_with(&own) || old_holes.contains(*h)).map(|h| format!("{h}\n")).collect();

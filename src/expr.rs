@@ -311,7 +311,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
                     ats.push(n);
                     return V::bin(format!("{}({})", v.post(), ats.join(", ")), 0);
                 } }
-                let v = if matches!(crate::pat::strip(self, a).kind, ExprKind::Field(..) | ExprKind::Index(..)) { self.stored(b, true) } else { self.val(b, true) };
+                let v = if matches!(crate::pat::strip(self, a).kind, ExprKind::Field(..) | ExprKind::Index(..)) || matches!(a.kind, ExprKind::Path(QPath::Resolved(_, p)) if matches!(p.res, Res::Local(id) if self.own_local(id))) { self.stored(b, true) } else { self.val(b, true) };
                 let l = self.lhs(a);
                 if l.starts_with("rt.todo") { return V::bin(format!("let _ = {v}\n{l}"), 0); }
                 V::bin(format!("{l} = {v}"), 0)

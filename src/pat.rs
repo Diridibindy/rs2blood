@@ -797,6 +797,13 @@ fn let_name<'tcx>(f: &mut Fx<'_, 'tcx>, id: HirId, name: &str, t: Ty<'tcx>, init
             if !matches!(u.kind(), ty::Slice(_)) { f.bind(id, V::place(format!("{n}[0]"))); }
             return;
         }
+        // `let mut s: &str` keeps its own text where one of its values does not live long enough (`text` in a modes file).
+        if f.own_local(id) {
+            let v = f.ex(i, true);
+            let n = f.declare(id, name, false);
+            f.emit(format!("let {n}: str = {}", crate::call::own_str(&v)));
+            return;
+        }
         let v = f.ex(i, true);
         // Text that a call reads through `&mut self` would keep its owner busy.
         if f.k(u) == K::Str && !v.place {

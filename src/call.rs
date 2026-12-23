@@ -233,6 +233,8 @@ pub fn arg<'tcx>(f: &mut Fx<'_, 'tcx>, a: E<'tcx>, want: Option<Ty<'tcx>>, owner
     if owner.is_none() && matches!(want.kind(), ty::Param(_)) && f.cx.kind(f.aty(a).peel_refs()) == K::Str { return f.stored(a, false); }
     let generic = matches!(want.peel_refs().kind(), ty::Param(_));
     if let ExprKind::Closure(c) = crate::pat::strip(f, a).kind { return closure_lit(f, c); }
+    // A closure parameter goes on as it is; Blood has no `mut` for one.
+    if want.is_ref() { let x = crate::pat::strip(f, a); if matches!(x.kind, ExprKind::Path(_)) && !matches!(f.ety(x).peel_refs().kind(), ty::FnPtr(..)) && f.cx.fn_bound(f.ety(x).peel_refs(), f.owner).is_some() { return f.ex(x, false).s; } }
     if let ExprKind::Path(hir::QPath::Resolved(_, p)) = crate::pat::strip(f, a).kind {
         if let Res::Local(id) = p.res { if let Some(c) = f.closures.get(&id).copied() { return closure_lit(f, c); } }
     }

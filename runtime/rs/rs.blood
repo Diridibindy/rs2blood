@@ -1016,7 +1016,6 @@ pub fn rs.any_debug(e: rs.AnyError) -> str {
         s.push(e.chain[i]) }
     s
 }
-}
 
 pub fn rs.opt_transpose<T, E>(move o: Option<Result<T, E>>) -> Result<Option<T>, E> {
     match move o {

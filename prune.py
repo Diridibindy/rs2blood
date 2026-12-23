@@ -72,6 +72,8 @@ live_words, live, todo = set(), set(), []
 
 
 def reach(ws):
+    # `FooDyn` is made from the trait `Foo`.
+    ws = ws | {w[:-3] for w in ws if w.endswith('Dyn')}
     for w in ws - live_words:
         live_words.add(w)
         for k in by.get(w, ()):
@@ -122,7 +124,8 @@ with open(to + '/dropped.tsv', 'w') as log:
 for d in os.listdir(to):
     p = f'{to}/{d}/dyn.tsv'
     if os.path.exists(p):
-        ls = [l for l in open(p) if not l.startswith('impl\t') or (lambda c: c[2] in live_words or c[3].split('<')[0].split('.')[-1] in live_words or c[3].split('<')[0].split('.')[-1] not in decl)(l.rstrip('\n').split('\t'))]
+        ls = [l for l in open(p) if not (l.startswith('use\t') and l.rstrip('\n').split('\t')[1].split('.')[-1] + 'Dyn' not in live_words)]
+        ls = [l for l in ls if not l.startswith('impl\t') or (lambda c: c[2] in live_words or c[3].split('<')[0].split('.')[-1] in live_words or c[3].split('<')[0].split('.')[-1] not in decl)(l.rstrip('\n').split('\t'))]
         open(p, 'w').writelines(ls)
     p = f'{to}/{d}/arenas.tsv'
     if os.path.exists(p): ls = [l for l in open(p) if l.split('\t')[0] in live_words]; open(p, 'w').writelines(ls)
