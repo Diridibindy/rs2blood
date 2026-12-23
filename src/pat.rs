@@ -399,7 +399,7 @@ fn conds_ref<'tcx>(f: &mut Fx<'_, 'tcx>, p: P<'tcx>, sl: &Slot) { let _ = conds(
 
 /// The payload pattern of `Some(p)`.
 pub fn some_pat<'tcx>(f: &Fx<'_, 'tcx>, p: P<'tcx>) -> Option<P<'tcx>> {
-    if let PatKind::TupleStruct(ref q, [x], _) = p.kind { if ctor(f, q, p.hir_id).1 == ".Some" { return Some(x); } }
+    if let PatKind::TupleStruct(ref q, [x], _) = p.kind { let c = ctor(f, q, p.hir_id).1; if c == ".Some" || c == ".Ok" && matches!(f.inst_ty(f.tr.pat_ty(p)).peel_refs().kind(), ty::Adt(_, a) if a.types().nth(1).is_some_and(|t| matches!(t.kind(), ty::Adt(d, _) if f.cx.tcx.item_name(d.did()).as_str().starts_with("Borrow")))) { return Some(x); } }
     None
 }
 
@@ -778,6 +778,7 @@ fn let_name<'tcx>(f: &mut Fx<'_, 'tcx>, id: HirId, name: &str, t: Ty<'tcx>, init
     let v = f.val(i, true);
     let clear = matches!(i.kind, ExprKind::Struct(..) | ExprKind::Cast(..) | ExprKind::Field(..) | ExprKind::Path(_));
     let n = f.declare(id, name, false);
+    let clear = clear || f.cx.callee(f.tr, i).is_some_and(|d| f.cx.gives_own(d));
     if clear && !v.starts_with('.') { f.emit(format!("let {n} = {v}")); } else { let ts = f.ty(t); f.emit(format!("let {n}: {ts} = {v}")); }
 }
 

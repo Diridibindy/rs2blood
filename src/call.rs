@@ -20,6 +20,8 @@ impl<'tcx> Cx<'tcx> {
 }
 
 /// The text of a call to one of our functions that `fails`, without `try` or `?`.
+pub const DONE: char = '\u{1}';
+
 pub fn fails_call<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>) -> Option<String> {
     let e = Fx::unblock(e);
     let d = f.cx.callee(f.tr, e)?;
@@ -120,7 +122,15 @@ pub fn ours<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>, d: DefId) -> String {
             return format!("{{\nlet own_t = std.mem.take(mut {g})\n{}{s}\n{g} = move own_t{}\n}}", if unit { "" } else { "let res_t = " }, if unit { "" } else { "\nres_t" });
         }
         let Some((a, h)) = out_of else { return s };
-        if f.cx.fails_of(sig.output()).is_some() { return f.todo("failing call on a checked-out value", e).s; }
+        if f.cx.fails_of(sig.output()).is_some() {
+            if !sfx.is_empty() { return f.todo("failing call on a checked-out value", e).s; }
+            // The value goes back before the error leaves. DONE marks a finished `Result`.
+            let (hn, own, res) = (f.t("h"), f.t("own"), f.t("res"));
+            let ts = { let t = f.ety(e); f.ty(t) };
+            let s = s.replacen("own_t[0]", &format!("{own}[0]"), 1);
+            f.emit(format!("let {hn} = {h}\nlet {own} = {a}.take({hn})\nlet {res}: {ts} = (try {s})\n{a}.put({hn}, move {own})"));
+            return format!("{DONE}{res}");
+        }
         let unit = f.cx.norm(sig.output(), f.env).is_unit() || f.cx.fact(d) == crate::facts::Fact::Me;
         return format!("{{\nlet h_t = {h}\nlet own_t = {a}.take(h_t)\n{}{s}\n{a}.put(h_t, move own_t){}\n}}", if unit { "" } else { "let res_t = " }, if unit { "" } else { "\nres_t" });
     }

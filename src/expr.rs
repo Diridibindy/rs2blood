@@ -223,8 +223,9 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         let ty::Adt(_, b) = to.kind() else { return None };
         let d = self.cx.shared_ty(b.types().nth(0).unwrap());
         self.cx.dyn_trait(d)?;
-        let ExprKind::Call(_, [x]) = Self::unblock(e).kind else { return Some(self.todo("Rc<T> to Rc<dyn Trait>", e)) };
-        if !matches!(self.cx.short(self.cx.callee(self.tr, Self::unblock(e))?).as_str(), "Rc::new" | "Arc::new") { return Some(self.todo("Rc<T> to Rc<dyn Trait>", e)); }
+        if let ty::Adt(_, a) = _from.kind() { if matches!(self.cx.shared_ty(a.types().next()?).kind(), ty::Dynamic(..)) { return None; } }
+        let ExprKind::Call(_, [x]) = Self::unblock(e).kind else { return Some(self.todo(format!("Rc<T> to Rc<dyn Trait>: {_from}"), e)) };
+        if !matches!(self.cx.short(self.cx.callee(self.tr, Self::unblock(e))?).as_str(), "Rc::new" | "Arc::new") { return Some(self.todo(format!("Rc<T> to Rc<dyn Trait>: {_from}"), e)); }
         let s = self.cx.shared_ty(self.ety(x));
         if matches!(s.kind(), ty::Closure(..)) { return Some(self.todo("closure as dyn Trait", e)); }
         let v = self.val(x, false);
@@ -285,6 +286,8 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
             }
             ExprKind::AssignOp(o, a, b) => self.assign_op(o.node.into(), a, b, e),
             ExprKind::Cast(x, _) => {
+                // `Rc::as_ptr(x) as .. as u64` only serves as an identity.
+                if self.ety(e).is_integral() { let mut b = x; while let ExprKind::Cast(y, _) | ExprKind::DropTemps(y) = b.kind { b = y; } if let ExprKind::Call(_, [r]) = b.kind { if self.cx.callee(self.tr, b).is_some_and(|d| matches!(self.cx.short(d).as_str(), "Rc::as_ptr" | "Arc::as_ptr")) { let v = self.ex(crate::pat::strip(self, r), false); let v = V::atom(format!("{}.bits()", v.post())); let u = self.cx.tcx.types.u64; return cast(&v, u, self.ety(e)); } } }
                 let (from, to) = (self.aty(x), self.ety(e));
                 if self.cx.kind(to) == K::Rc { return match self.rc_dyn(x, from, to) { Some(v) => v, None => self.ex(x, typed) }; }
                 if self.cx.kind(to) == K::Box { let v = self.ex(x, typed); return self.unsize(v, from, to); }
@@ -332,8 +335,8 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
                 if s.contains('\n') { V::bin(format!("{{\n{s}\n}}"), 0) } else { V::bin(s, 0) }
             }
             ExprKind::Closure(c) => {
-                if self.tr.closure_min_captures_flattened(c.def_id).next().is_none() { return V::atom(crate::call::closure_lit(self, c)); }
-                self.todo("stored closure that captures", e)
+                // Captures stay names: closure conversion runs over the output.
+                V::atom(crate::call::closure_lit(self, c))
             }
             ExprKind::Block(_, Some(_)) => self.todo("labelled block", e),
             ExprKind::ConstBlock(b) => { let b = self.cx.tcx.hir_body(b.body); self.ex(b.value, typed) }
@@ -376,7 +379,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
             Res::Def(DefKind::Const | DefKind::AssocConst, _) => { let s = path_text(self, q, e.hir_id); V { place: !s.ends_with(')') && !self.copy(self.ety(e)), ..V::atom(s) } }
             Res::Def(DefKind::Static { .. }, d) => { let s = static_text(self, d); let v = V::place(s); if self.k(self.ety(e)) == K::Once { return v; } v }
             Res::Def(DefKind::Fn | DefKind::AssocFn, d) if self.cx.ours(d) => V::atom(self.cx.qual(d)),
-            Res::Def(DefKind::Fn | DefKind::AssocFn, d) => { let k = self.cx.short(d); self.todo(format!("std function as value: {k}"), e) }
+            Res::Def(DefKind::Fn | DefKind::AssocFn, d) => { let k = self.cx.short(d); if self.cx.sig(d).inputs().len() == 1 { if let Some(v) = crate::stdmap::by_value(self, &k, &[V::place("x".to_string()).viewed()]) { return V::atom(format!("{{ x => {} }}", v.at(0))); } } self.todo(format!("std function as value: {k}"), e) }
             Res::Def(DefKind::ConstParam, _) => self.todo("const generic as a value", e),
             r => self.todo(format!("path {}", r.descr()), e),
         }
@@ -711,7 +714,11 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
                 }
                 Res::Local(id) => {
                     if let Some(cl) = self.closures.get(&id).copied() {
-                        let vs: Vec<V> = args.iter().map(|a| self.ex(a, false)).collect();
+                        let ps = self.cx.tcx.hir_body(cl.body).params;
+                        let vs: Vec<V> = args.iter().enumerate().map(|(i, a)| {
+                            if let (ExprKind::Closure(c2), Some(pid)) = (Self::unblock(a).kind, ps.get(i).and_then(|p| crate::lend::simple(p.pat))) { self.closures.insert(pid, c2); return V::atom("()"); }
+                            self.ex(a, false)
+                        }).collect();
                         return self.nested(|f| crate::call::apply(f, cl, vs));
                     }
                 }
@@ -733,8 +740,9 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         if let Some(v) = crate::facts::call(self, e, d) { return v; }
         let out = self.cx.fn_out(d);
         let s = crate::call::ours(self, e, d);
+        if let Some(n) = s.strip_prefix(crate::call::DONE) { return V::place(n.to_string()); }
         if self.cx.fails_of(out).is_some() { return V::bin(format!("try {s}"), 0); }
-        let view = self.ty(self.ety(e)).starts_with("view ") && !self.cx.gives_text(d);
+        let view = self.ty(self.ety(e)).starts_with("view ") && !self.cx.gives_text(d) && !self.cx.gives_own(d);
         // A generic `Option<&T>` answers `Option<view T>` even when this `T` is `Copy`.
         if let (ty::Adt(_, a), ty::Adt(_, g)) = (self.ety(e).kind(), out.kind()) { if self.cx.kind(out) == K::Opt { if let (ty::Ref(_, u, _), ty::Ref(_, gu, _)) = (a.types().nth(0).unwrap().kind(), g.types().nth(0).unwrap().kind()) { if self.copy(u) && matches!(gu.kind(), ty::Param(_)) { return V::atom(format!("rs.copied({s})")); } } } }
         V { view, ..V::atom(s) }
@@ -744,7 +752,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         let unused = std::mem::take(&mut self.unused);
         let Some(d) = self.tr.type_dependent_def_id(e.hir_id) else { return self.todo("unresolved method", e) };
         if self.cx.ours(d) {
-            if self.cx.tcx.trait_of_assoc(d).is_some() && matches!(self.aty(r).peel_refs().kind(), ty::Param(_) | ty::Dynamic(..)) && crate::items::poly(self.cx, d) { return self.todo("trait method with type parameters called through the trait", e); }
+            if self.cx.tcx.trait_of_assoc(d).is_some() && matches!(self.aty(r).peel_refs().kind(), ty::Param(_) | ty::Dynamic(..)) && crate::items::own_generics(self.cx, d).len() > 0 { return self.todo(format!("poly dyn method {}", self.cx.tcx.def_path_str(d)), e); }
             return self.ours_v(e, d);
         }
         let k = self.cx.short(d);
@@ -790,7 +798,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         if !is_any(self.cx, any) { return None; }
         let t = self.cx.norm(self.tr.node_args(e.hir_id).types().last()?, self.env);
         let name = self.cx.tcx.item_name(d).to_string();
-        let (v, xt) = if name == "downcast_mut" { self.mut_place(x, true) } else { let v = self.ex(x, true); (v, self.aty(x).peel_refs()) };
+        let (v, xt) = if name == "downcast_mut" { (self.mut_place(x, true).0, self.aty(x).peel_refs()) } else { let v = self.ex(x, true); (v, self.aty(x).peel_refs()) };
         let xt = if let ty::Adt(_, a) = xt.kind() { if self.cx.kind(xt) == K::Box { a.types().next()? } else { xt } } else { xt };
         let dy = self.cx.dyn_trait(xt)?;
         let q = self.ty(xt);
@@ -799,7 +807,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         self.cx.dyns.borrow_mut().insert(format!("cast\t{tq}\t{var}"));
         if name == "is" { return Some(V::atom(format!("{q}.of_{var}({}).is_some()", v.s))); }
         if name == "downcast_ref" { return Some(V::atom(format!("{q}.of_{var}({})", v.s))); }
-        if !v.place { return None; }
+        if !v.place { return Some(self.todo(format!("downcast_mut place {}", v.s), e)); }
         let l = self.t("lent");
         let ts = self.ty(t);
         self.emit(format!("let {l}: Vec<{ts}> = {q}.out_{var}(mut {})", v.s));
@@ -817,7 +825,29 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         if self.inlined > 0 && inline.is_none() { return self.todo("? inside an inlined closure", e); }
         let (from_r, ret) = match inline { Some(r) => (r, "break"), None => (0, "return") };
         let named = |f: &mut Self, v: V| crate::stdmap::named(f, v, t);
+        if let ExprKind::MethodCall(_, r, [fun], _) = inner.kind {
+            if self.tr.type_dependent_def_id(inner.hir_id).is_some_and(|d| self.cx.short(d) == "Result::map_err") && crate::slot::slot_probe(self, r) {
+                if let (Some(sl), ty::Adt(_, a)) = (crate::slot::slot(self, r), t.kind()) {
+                    if let crate::pat::Test::Bool(b) = &sl.test {
+                        let (from, to) = (a.types().nth(1).unwrap(), match (&self.ret, self.ret_ty.kind()) { (Ret::Fails(x), _) => *x, (_, ty::Adt(_, b)) if b.types().count() > 1 => b.types().nth(1).unwrap(), _ => a.types().nth(1).unwrap() });
+                        let fails = matches!(self.ret, Ret::Fails(_)) && inline.is_none();
+                        let ts = self.ty(self.ret_ty);
+                        let r = self.body(|f| { let x = crate::call::call_fn(f, fun, vec![V::atom("()")]); let x = if f.cx.norm(from, f.env) == f.cx.norm(to, f.env) { x.at(1) } else { crate::stdmap::convert(f, &x.s, from, to, e) }; f.exit(from_r, if fails { format!("fail {x}") } else if ret == "break" { format!("break {ts}.Err({x})") } else { format!("return .Err({x})") }) });
+                        self.emit(format!("if !({b}) {{\n{r}\n}}"));
+                        return V { seq: sl.seq, ..V::place(sl.place) };
+                    }
+                }
+            }
+        }
         if self.cx.kind(t) == K::Opt {
+            if inline.is_some() && crate::slot::is_tried(self, inner) {
+                if let Some(sl) = crate::slot::slot(self, inner) { if let crate::pat::Test::Bool(b) = &sl.test {
+                    let none_val = format!("{}.None", self.ty(self.ret_ty));
+                    let r = self.body(|f| f.exit(from_r, format!("{ret} {none_val}")));
+                    self.emit(format!("if !({b}) {{\n{r}\n}}"));
+                    return V { seq: sl.seq, ..V::place(sl.place) };
+                } }
+            }
             if let Some(sl) = if inline.is_none() { crate::slot::slot(self, inner) } else { None } {
                 let x = match sl.test { crate::pat::Test::Bool(b) => { let r = self.body(|f| f.exit(0, "return .None".into())); format!("if !({b}) {{\n{r}\n}}") }, crate::pat::Test::Some(x, i) if self.restores.is_empty() => format!("let {i} = {}?", V::bin(x, 0).post()), crate::pat::Test::Some(x, i) => { let r = self.body(|f| f.exit(0, "return .None".into())); format!("let .Some({i}) = {x} else {{\n{r}\n}}") } };
                 self.emit(x);
@@ -839,7 +869,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         let same = self.cx.norm(from, self.env) == self.cx.norm(to, self.env);
         if same && inline.is_none() && self.restores.is_empty() {
             if crate::lend::mut_out(self.cx, t).is_some() { }
-            else if fails { if let Some(s) = crate::call::fails_call(self, inner) { return V::atom(format!("{}?", q(s))); } }
+            else if fails { if let Some(s) = crate::call::fails_call(self, inner) { if let Some(n) = s.strip_prefix(crate::call::DONE) { return V::atom(format!("(move {n})?")); } return V::atom(format!("{}?", q(s))); } }
             else { let v = self.ex(inner, false); let v = named(self, v); return V::atom(format!("{}?", if v.place && !self.copy(t) { format!("(move {})", v.s) } else { q(v.post()) })); }
         }
         let v = self.ex(inner, false);

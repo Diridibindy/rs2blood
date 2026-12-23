@@ -72,6 +72,8 @@ impl Callbacks for Tr {
         let old_holes: HashSet<String> = lines(&dir.join("holes.tsv")).into_iter().map(|l| l[0].clone()).collect();
         let mut known_mut = HashSet::new();
         for e in std::fs::read_dir(&self.out).into_iter().flatten().flatten() { if e.path() != dir { for l in lines(&e.path().join("needs.tsv")) { if l.len() > 1 && l[0] == "mut" { known_mut.insert(l[1].clone()); } } } }
+        let mut owns = HashSet::new();
+        for e in std::fs::read_dir(&modes_dir).into_iter().flatten().flatten() { for l in lines(&e.path()) { if l.len() > 1 && l[1] == "own" { owns.insert(l[0].clone()); } } }
         let modes: HashMap<String, String> = lines(&modes_dir.join(format!("{krate}.tsv"))).into_iter().filter(|l| l.len() > 1).map(|l| (l[0].clone(), l[1].clone())).collect();
         let mut adt_counts: HashMap<String, usize> = HashMap::new();
         for item in tcx.hir_crate_items(()).free_items() {
@@ -81,7 +83,7 @@ impl Callbacks for Tr {
             }
         }
         let ambig_adts: HashSet<String> = adt_counts.into_iter().filter(|(_, c)| *c > 1).map(|(n, _)| n).collect();
-        let cx = cx::Cx { tcx, gaps: RefCell::new(vec![]), wants: RefCell::new(BTreeMap::new()), rt, modes, cur_ns: RefCell::new(String::new()), cur_fn: RefCell::new(String::new()), needs_cx: RefCell::new(HashSet::new()), needs_io: RefCell::new(HashSet::new()), io_used: Cell::new(false), owner: Cell::new(None), statics: RefCell::new(vec![]), adopted, hand, facts: RefCell::new(facts), arenas: RefCell::new(BTreeMap::new()), dyns: RefCell::new(Default::default()), fns: Cell::new(0), stubbed: Cell::new(0), tests: false, todo_n: Cell::new(0), lent_mut: RefCell::new(HashMap::new()), known_mut, holes: RefCell::new(holes), lacks: RefCell::new(Default::default()), workspace_crates, ty_depth: Cell::new(0), ambig_adts, mono_queue: RefCell::new(vec![]), mono_done: RefCell::new(HashSet::new()) };
+        let cx = cx::Cx { tcx, owns, gaps: RefCell::new(vec![]), wants: RefCell::new(BTreeMap::new()), rt, modes, cur_ns: RefCell::new(String::new()), cur_fn: RefCell::new(String::new()), needs_cx: RefCell::new(HashSet::new()), needs_io: RefCell::new(HashSet::new()), io_used: Cell::new(false), owner: Cell::new(None), statics: RefCell::new(vec![]), adopted, hand, facts: RefCell::new(facts), arenas: RefCell::new(BTreeMap::new()), dyns: RefCell::new(Default::default()), fns: Cell::new(0), stubbed: Cell::new(0), tests: false, todo_n: Cell::new(0), lent_mut: RefCell::new(HashMap::new()), known_mut, holes: RefCell::new(holes), lacks: RefCell::new(Default::default()), workspace_crates, ty_depth: Cell::new(0), ambig_adts, mono_queue: RefCell::new(vec![]), mono_done: RefCell::new(HashSet::new()) };
         let (mut kc, mut ki) = (HashSet::new(), HashSet::new());
         for e in std::fs::read_dir(&self.out).into_iter().flatten().flatten() {
             if e.path() == dir { continue; }

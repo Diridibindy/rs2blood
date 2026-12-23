@@ -527,7 +527,9 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
         let (rt, fails) = match self.cx.fails_of(out) { Some((t, e)) => (t, Some(self.cx.ty(e, env))), None => (out, None) };
         let place = matches!(fact, crate::facts::Fact::Place { .. });
         f.own_ret = self.cx.gives_text(d);
-        if f.own_ret { h.push_str(" -> str"); }
+        let own = self.cx.gives_own(d) && half.is_none() && !place;
+        if own { f.own_ret = true; h.push_str(&format!(" -> {}", crate::cx::Cx::owned_text(&self.cx.ret(rt, env)))); }
+        else if f.own_ret { h.push_str(" -> str"); }
         else if !(rt.is_unit() || rt.is_never() || place || matches!(f.ret, Ret::Fmt | Ret::Me)) { h.push_str(&format!(" -> {}", self.cx.ret(rt, env))); }
         if io { h.push_str(" needs { std.sys.Host }"); }
         if let Some(e) = fails { h.push_str(&format!(" fails {{ {e} }}")); }
@@ -588,7 +590,7 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
                     for (sfx, o, ps) in halves(self.cx, a.def_id, o, ps, env) {
                     let (rt, fl) = match self.cx.fails_of(o) { Some((t, e)) => (t, Some(self.cx.ty(e, env))), None => (o, None) };
                     let mut h = format!("fn {n}{sfx}{}({})", with_generics(own_generics(self.cx, a.def_id), &dg), ps.join(", "));
-                    if self.cx.gives_text(a.def_id) { h.push_str(" -> str"); } else if !(rt.is_unit() || self.cx.is_fmt_result(rt)) { h.push_str(&format!(" -> {}", self.cx.ty(rt, env))); }
+                    if self.cx.gives_own(a.def_id) { h.push_str(&format!(" -> {}", crate::cx::Cx::owned_text(&self.cx.ty(rt, env)))); } else if self.cx.gives_text(a.def_id) { h.push_str(" -> str"); } else if !(rt.is_unit() || self.cx.is_fmt_result(rt)) { h.push_str(&format!(" -> {}", self.cx.ty(rt, env))); }
                     if self.cx.needs_io.borrow().contains(&a.def_id) { h.push_str(" needs { std.sys.Host }"); }
                     if let Some(e) = fl { h.push_str(&format!(" fails {{ {e} }}")); }
                     out.push(h);
@@ -650,7 +652,7 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
                 let (rt, fl) = match self.cx.fails_of(o) { Some((t, e)) => (t, Some(self.cx.ty(e, env))), None => (o, None) };
                 let unit = rt.is_unit() || self.cx.is_fmt_result(rt);
                 let mut h = format!("{}({})", with_generics(own_generics(self.cx, a.def_id), &dg), ps.join(", "));
-                if self.cx.gives_text(a.def_id) { h.push_str(" -> str"); } else if !unit { h.push_str(&format!(" -> {}", self.cx.ty(rt, env))); }
+                if self.cx.gives_own(a.def_id) { h.push_str(&format!(" -> {}", crate::cx::Cx::owned_text(&self.cx.ty(rt, env)))); } else if self.cx.gives_text(a.def_id) { h.push_str(" -> str"); } else if !unit { h.push_str(&format!(" -> {}", self.cx.ty(rt, env))); }
                 if self.cx.needs_io.borrow().contains(&a.def_id) { h.push_str(" needs { std.sys.Host }"); }
                 if let Some(e) = &fl { h.push_str(&format!(" fails {{ {e} }}")); }
                 rows.push(format!("sig\t{q}\t{n}{sfx}\t{h}\t{me}\t{}\t{}{}", args.join(", "), if fl.is_some() { "f" } else { "" }, if unit { "u" } else { "" }) + if io { "i" } else { "" });
@@ -832,7 +834,7 @@ fn is_tls_part(cx: &Cx<'_>, d: DefId) -> bool {
 fn from_bitflags(cx: &Cx<'_>, s: rustc_span::Span) -> bool { let mut s = s; while s.from_expansion() { let x = s.ctxt().outer_expn_data(); if x.macro_def_id.is_some_and(|d| cx.crate_ns(d.krate) == "bitflags") { return true; } s = x.call_site; } false }
 
 /// Parameters of the item itself, without its impl's.
-fn own_generics(cx: &Cx<'_>, d: DefId) -> String {
+pub fn own_generics(cx: &Cx<'_>, d: DefId) -> String {
     let all = cx.generics(d);
     let Some(p) = cx.tcx.generics_of(d).parent else { return all };
     let up = cx.generics(p);

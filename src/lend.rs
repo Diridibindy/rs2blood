@@ -491,6 +491,7 @@ impl<'tcx> crate::cx::Cx<'tcx> {
                 K::Nanos => "0".into(), K::Atomic => if self.ty(t, env) == "bool" { "false".into() } else { "0".into() }, K::Phantom => "()".into(), K::Ordering => "Ordering.Eq".into(),
                 K::Other if self.ours(a.did()) => {
                     let (ns, n) = self.name(a.did());
+                    if self.adopted.get(&ns).is_some_and(|m| m.contains_key(&format!("{n}.hole"))) { return Some(format!("{}.hole()", self.qual(a.did()))); }
                     if self.absent(a.did()) || self.adopted.contains_key(&ns) || self.hand.get(&ns).is_some_and(|h| h.contains_key(&n)) || !self.generics(a.did()).is_empty() { return None; }
                     self.holes.borrow_mut().insert(format!("{ns}.{n}"));
                     format!("{}.hole()", self.qual(a.did()))

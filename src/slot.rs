@@ -17,9 +17,18 @@ pub fn opt_mut<'tcx>(f: &Fx<'_, 'tcx>, e: E<'tcx>) -> bool {
     matches!(t.kind(), ty::Adt(_, a) if f.cx.kind(t) == K::Opt && a.types().nth(0).unwrap().ref_mutability().is_some_and(|m| m.is_mut()))
 }
 
+/// The cell behind `cell.try_borrow()`, `cell.try_borrow_mut()` or either with `.ok()`.
+fn tried<'tcx>(f: &Fx<'_, 'tcx>, e: E<'tcx>) -> Option<E<'tcx>> {
+    let (n, r, _) = method(f, Fx::unblock(e))?;
+    match n.as_str() { "RefCell::try_borrow" | "RefCell::try_borrow_mut" => Some(r), "Result::ok" => { let r = Fx::unblock(r); if method(f, r)?.0.starts_with("RefCell::try_borrow") { tried(f, r) } else { None } } _ => None }
+}
+
+pub fn is_tried<'tcx>(f: &Fx<'_, 'tcx>, e: E<'tcx>) -> bool { tried(f, e).is_some() }
+
 /// Whether `slot` can handle `e`; emits nothing.
 pub fn slot_probe<'tcx>(f: &Fx<'_, 'tcx>, e: E<'tcx>) -> bool {
     let e = Fx::unblock(e);
+    if tried(f, e).is_some() { return true; }
     if !opt_mut(f, e) { return false; }
     if f.cx.ours_call(f.tr, e) { return true; }
     if method(f, e).is_some_and(|m| m.0.ends_with("::downcast_mut")) { return true; }
@@ -36,6 +45,19 @@ pub fn slot_probe<'tcx>(f: &Fx<'_, 'tcx>, e: E<'tcx>) -> bool {
 pub fn slot<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>) -> Option<Slot> {
     let e = Fx::unblock(e);
     if !slot_probe(f, e) { return None; }
+    if let Some(r) = tried(f, e) {
+        // The cell is an arena slot, which is empty while someone has it checked out.
+        let x = strip(f, r);
+        let v = f.ex(x, false);
+        let t = f.aty(x).peel_refs();
+        if f.k(t) != K::Rc {
+            if let Some((a, h)) = v.s.strip_prefix("cx.").filter(|s| s.starts_with("rc_") && s.ends_with(')')).and_then(|s| s.split_once(".at(")) { let (a, h) = (format!("cx.{a}"), &h[..h.len() - 1]); return Some(Slot { test: Test::Bool(format!("{a}.is_free({h})")), pre: vec![], place: v.s.clone(), seq: 0 }); }
+            return Some(Slot { test: Test::Bool("true".into()), pre: vec![], place: v.s, seq: 0 });
+        }
+        let a = f.cx.arena(t, f.env);
+        let v = if v.place { stable(f, v).s } else { let n = f.t("h"); f.emit(format!("let {n} = {}", v.at(1))); n };
+        return Some(Slot { test: Test::Bool(format!("cx.{a}.is_free({v})")), pre: vec![], place: format!("cx.{a}.at({v})"), seq: 0 });
+    }
     if f.cx.ours_call(f.tr, e) || method(f, e).is_some_and(|m| m.0.ends_with("::downcast_mut")) {
         let v = f.ex(e, false);
         if v.seq == 9 { return Some(Slot { test: Test::Bool(format!("{}.len() > 0", v.s)), pre: vec![], place: format!("{}[0]", v.s), seq: 1 }); }

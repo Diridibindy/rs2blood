@@ -324,12 +324,13 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
                             if !matches!(x.kind, ExprKind::Tup(_)) { self.tail(x, Dst::Unit); }
                             return unit_ok(self);
                         }
-                        let s = self.val(x, true);
+                        let s = if self.own_ret { self.own_tail(x) } else { self.val(x, true) };
                         self.emit(format!("{kw}{s}"));
                     }
                     Some((_, x)) => { let s = self.val(x, true); self.emit(format!("fail {s}")); }
                     None => {
                         if let Some(s) = crate::call::fails_call(self, e) {
+                            let s = match s.strip_prefix(crate::call::DONE) { Some(n) => format!("(move {n})"), None => s };
                             if self.cx.fails_of(t).is_some_and(|x| x.0.is_unit()) { self.emit(format!("{s}?")); return unit_ok(self); }
                             self.emit(format!("{kw}{s}?"));
                             return;
@@ -343,10 +344,31 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
             }
             _ => {
                 if t.is_unit() { self.tail(e, Dst::Unit); if early { self.emit("return"); } return; }
-                let s = if self.own_ret { let v = self.ex(e, true); crate::call::own_str(&v) } else { self.val(e, true) };
+                let s = if self.own_ret { self.own_tail(e) } else { self.val(e, true) };
                 self.emit(format!("{kw}{s}"));
             }
         }
+    }
+
+    /// A borrowed result as a copy the caller keeps.
+    fn own_tail(&mut self, e: E<'tcx>) -> String {
+        let e = Self::unblock(e);
+        let t = self.ety(e);
+        if let ty::Ref(_, u, _) = t.kind() {
+            let v = self.ex(e, true);
+            if self.k(u) == K::Str { return crate::call::own_str(&v); }
+            if matches!(u.kind(), ty::Slice(_)) { return if v.s.starts_with('[') { v.s } else { format!("{}.to_vec()", v.post()) }; }
+            return if v.place || v.view { crate::call::own(&v) } else { v.s };
+        }
+        let pay = match t.kind() { ty::Adt(_, a) if self.k(t) == K::Opt => a.types().next(), _ => None };
+        let Some(ty::Ref(_, u, _)) = pay.map(|p| p.kind()) else { return self.val(e, true) };
+        if let ExprKind::Call(f, [x]) = e.kind { if let ExprKind::Path(q) = &f.kind { if self.tr.qpath_res(q, f.hir_id).opt_def_id().is_some_and(|d| self.cx.raw_path(d).starts_with("core::option::Option::Some")) { return format!(".Some({})", self.own_tail(x)); } } }
+        let v = self.ex(e, true);
+        if v.s.ends_with(".None") { return v.s; }
+        let own_call = self.cx.callee(self.tr, e).is_some_and(|d| self.cx.gives_own(d));
+        if own_call { return v.s; }
+        let h = if self.k(u) == K::Str { "rs.opt_own" } else if matches!(u.kind(), ty::Slice(_)) { "rs.opt_list" } else { "rs.cloned" };
+        format!("{h}({})", v.at(1))
     }
 
     /// `Ok(x)` / `Err(x)` written out.

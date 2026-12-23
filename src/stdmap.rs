@@ -172,7 +172,9 @@ fn opt<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, r: E<'tcx>, name: Option<E<'tcx>>, some: 
     }
     let b = f.nested(none);
     let n = if uses(&a.s, &n) { n } else { "_".into() };
-    let (a, b) = level(a, b);
+    // The payload of an option in place has its plain type, as a literal does.
+    let own = !std::ptr::eq(crate::pat::strip(f, r), Fx::unblock(r)) && payload(f.ety(crate::pat::strip(f, r)), 0).is_some_and(|t| !t.is_ref());
+    let (a, b) = if own && b.s.starts_with('"') { (a, b) } else { level(a, b) };
     V { view: a.view, ..V::bin(format!("match {} {{\n.Some({n}) => {}\n.None => {}\n}}", v.s, a.at(0), b.at(0)), 0) }
 }
 
@@ -185,7 +187,7 @@ pub fn uses(s: &str, n: &str) -> bool {
 /// A match with a borrowed arm and a literal one needs both to say `view`.
 fn level(a: V, b: V) -> (V, V) {
     // Nothing gives a panic its type beside `()`.
-    let unit = |x: &V| x.s == "()" || x.s.ends_with("\n()\n}");
+    let unit = |x: &V| x.s == "()" || x.s.is_empty() || x.s.ends_with("\n()\n}");
     let typed = |x: V, o: &V| if x.s.starts_with("rt.panic(") && unit(o) { V { s: x.s.replacen("rt.panic(", "rt.panic<()>(", 1), ..x } } else { x };
     let (a, b) = { let a2 = typed(a, &b); let b = typed(b, &a2); (a2, b) };
     let fix = |x: V| if x.s.starts_with('"') || x.p == 100 && x.place && !x.view { V::atom(format!("rs.text({})", x.s)).viewed() } else { x };
@@ -229,6 +231,7 @@ fn res<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, r: E<'tcx>, name: Option<E<'tcx>>, ok: im
     let a = f.nested(|f| ok(f, if unit { V::atom("()") } else { V { view, ..V::place(n.clone()) } }));
     let en = f.t("err");
     let b = f.nested(|f| err(f, V::place(en.clone())));
+    let b = match pt { Some(t) if b.s.starts_with("rt.panic(") && !view && !unit && a.s.trim_start_matches("move ") == n => { let ts = f.ty(t); if ts.contains("view ") || ts.starts_with('[') { b } else { V { s: b.s.replacen("rt.panic(", &format!("rt.panic<{ts}>("), 1), ..b } } } _ => b };
     let (n, en) = (if uses(&a.s, &n) { n } else { "_".into() }, if uses(&b.s, &en) { en } else { "_".into() });
     let (a, b) = level(a, b);
     V { view: a.view, ..V::bin(format!("match {} {{\n.Ok({n}) => {}\n.Err({en}) => {}\n}}", v.s, a.at(0), b.at(0)), 0) }
@@ -446,6 +449,7 @@ fn special<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, c: &Call<'tcx>, k: &str, unused: bool
         "HashMap::get_index" => { let v = bare(f, c.r()); let i = f.op(&args[0], true); return Some(V::atom(format!("rs.map_index({}, {})", v.s, i.s))); }
         "Entry::or_insert" | "Entry::or_insert_with" | "Entry::or_default" => { return Some(match crate::slot::place_mut(f, e) { Some(p) => V::place(p), None => return None }); }
         "Vec::with_capacity" => { let n = f.op(&args[0], true); return Some(V::atom(format!("Vec.with_capacity<{}>({})", f.cx.elem(payload(t, 0)?, f.env), n.s))); }
+        "raw::from_ref" | "slice::from_ref" => { let v = f.ex(crate::pat::strip(f, &args[0]), false); return Some(V::atom(format!("[{}]", crate::call::own(&v)))); }
         "slice::to_vec" => {
             let x = crate::pat::strip(f, c.r());
             let v = f.ex(x, true);
@@ -770,6 +774,8 @@ pub fn by_value<'tcx>(f: &mut Fx<'_, 'tcx>, k: &str, a: &[V]) -> Option<V> {
         "ToOwned::to_owned" | "ToString::to_string" | "str::to_owned" | "Clone::clone" | "Path::to_path_buf" | "str::into_owned" | "str::from" | "str::to_string" => V::atom(crate::call::own(&v)),
         "From::from" | "Into::into" => v,
         "Option::is_some" | "Option::is_none" | "Result::is_ok" | "Result::is_err" => V::atom(format!("{}.{m}()", v.post())),
+        "slice::to_vec" => V::atom(format!("{}.to_vec()", v.post())),
+        "slice::len" | "slice::is_empty" => V::bin(if m == "len" { format!("{}.len()", v.post()) } else { format!("{}.len() == 0", v.post()) }, if m == "len" { 100 } else { 5 }),
         "Result::ok" => V::atom(format!("{}.ok()", v.post())),
         "Default::default" => return None,
         "char::len_utf8" => V::atom(format!("rs.utf8_len({})", v.s)),

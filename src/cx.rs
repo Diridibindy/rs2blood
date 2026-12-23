@@ -68,6 +68,7 @@ pub struct Cx<'tcx> {
     pub lent_mut: RefCell<HashMap<DefId, Vec<usize>>>,
     /// `ns.fn#i` of the same in crates translated earlier.
     pub known_mut: HashSet<String>,
+    pub owns: HashSet<String>,
     /// Items of hand-written modules the current function wants and does not find.
     pub lacks: RefCell<std::collections::BTreeSet<String>>,
     /// Types some crate leaves an empty value of (`ns.Name`).
@@ -444,6 +445,20 @@ impl<'tcx> Cx<'tcx> {
     /// Return type of `d` normalized in its own typing environment (matching its Blood signature).
     pub fn fn_out(&self, d: DefId) -> Ty<'tcx> {
         self.norm(self.sig(d).output(), ty::TypingEnv::non_body_analysis(self.tcx, d))
+    }
+
+    /// A function whose borrowed result Blood cannot tie to an argument (`own` in a modes file): it answers a copy.
+    pub fn gives_own(&self, d: DefId) -> bool {
+        if self.owns.is_empty() || !self.ours(d) { return false; }
+        let (ns, n) = self.raw_name(d);
+        self.owns.contains(&format!("{ns}.{n}"))
+    }
+
+    pub fn owned_text(s: &str) -> String {
+        let s = s.replace("view ", "");
+        if let Some(x) = s.strip_prefix('[').and_then(|x| x.strip_suffix(']')) { if !x.contains(';') { return format!("Vec<{x}>"); } }
+        if let Some(x) = s.strip_prefix("Option<[").and_then(|x| x.strip_suffix("]>")) { if !x.contains(';') { return format!("Option<Vec<{x}>>"); } }
+        s
     }
 
     /// A function whose `&'static str` is its own to give away.
