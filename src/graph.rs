@@ -4,7 +4,7 @@ use rustc_hir as hir;
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::intravisit::{self, Visitor};
 use rustc_hir::ExprKind;
-use rustc_middle::ty::{self, TyCtxt, TypeckResults};
+use rustc_middle::ty::{self, TyCtxt, TypeVisitableExt, TypeckResults};
 use rustc_span::def_id::DefId;
 use std::collections::BTreeSet;
 
@@ -25,8 +25,11 @@ impl<'tcx> G<'_, 'tcx> {
             DefKind::Fn | DefKind::AssocFn | DefKind::Const | DefKind::AssocConst | DefKind::Static { .. } => {
                 let args = self.tr.node_args(at);
                 let mut d = d;
-                if tcx.trait_of_assoc(d).is_some() {
-                    if let Ok(Some(i)) = ty::Instance::try_resolve(tcx, self.env, d, args) { d = i.def_id(); }
+                if tcx.trait_of_assoc(d).is_some() && !args.is_empty() {
+                    let args = tcx.erase_and_anonymize_regions(args);
+                    if !args.has_escaping_bound_vars() && !args.has_non_region_infer() {
+                        if let Ok(Some(i)) = ty::Instance::try_resolve(tcx, self.env, d, args) { d = i.def_id(); }
+                    }
                 }
                 // What a std function is told to use: `iter().map(T::name)`, `parse::<T>()`.
                 for t in args.types() { if let ty::Adt(a, _) = t.peel_refs().kind() { if !self.cx.ours(d) { self.ty(a.did()); } } if let ty::FnDef(x, _) = t.kind() { if self.cx.ours(x) { let s = id(self.cx, x); self.to(s); } } }
