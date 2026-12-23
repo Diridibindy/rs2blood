@@ -876,7 +876,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         if self.cx.fails_of(out).is_some() { return V::bin(format!("try {s}"), 0); }
         let view = self.ty(self.ety(e)).starts_with("view ") && !self.cx.gives_text(d) && !self.cx.gives_own(d);
         // A generic `Option<&T>` answers `Option<view T>` even when this `T` is `Copy`.
-        if let (ty::Adt(_, a), ty::Adt(_, g)) = (self.ety(e).kind(), out.kind()) { if self.cx.kind(out) == K::Opt { if let (ty::Ref(_, u, _), ty::Ref(_, gu, _)) = (a.types().nth(0).unwrap().kind(), g.types().nth(0).unwrap().kind()) { if self.copy(u) && matches!(gu.kind(), ty::Param(_)) { return V::atom(format!("rs.copied({s})")); } } } }
+        if let (ty::Adt(_, a), ty::Adt(_, g)) = (self.ety(e).kind(), out.kind()) { if self.cx.kind(out) == K::Opt { if let (ty::Ref(_, u, _), ty::Ref(_, gu, _)) = (a.types().nth(0).unwrap().kind(), g.types().nth(0).unwrap().kind()) { if self.copy(u) && !self.ty(u).starts_with("view ") && matches!(gu.kind(), ty::Param(_)) { return V::atom(format!("rs.copied({s})")); } } } }
         V { view, ..V::atom(s) }
     }
 

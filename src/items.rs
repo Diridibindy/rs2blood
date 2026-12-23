@@ -102,7 +102,8 @@ pub fn needs(cx: &Cx<'_>, known_cx: &HashSet<String>, known_io: &HashSet<String>
                 ExprKind::Call(g, _) if self.cx.callee(self.tr, e).is_none() && self.tr.expr_ty_opt(g).is_some_and(|t| {
                     let u = t.peel_refs();
                     let env = ty::TypingEnv::non_body_analysis(self.cx.tcx, self.tr.hir_owner.to_def_id());
-                    self.cx.callable(u).is_some_and(|c| self.cx.stored_fn(c, env).is_some()) || matches!(u.kind(), ty::Dynamic(..)) && self.cx.stored_fn(u, env).is_some()
+                    self.cx.callable(u).is_some_and(|c| self.cx.stored_fn(c, env).is_some())
+                        || matches!(u.kind(), ty::Dynamic(..)) && !matches!(crate::fx::Fx::unblock(g).kind, ExprKind::Path(_)) && self.cx.stored_fn(u, env).is_some()
                 }) => { self.c = true; self.io = true; }
                 ExprKind::Call(_, args) | ExprKind::MethodCall(_, _, args, _) => if let Some(d) = self.cx.callee(self.tr, e) {
                     if !self.cx.ours(d) {
@@ -110,6 +111,8 @@ pub fn needs(cx: &Cx<'_>, known_cx: &HashSet<String>, known_io: &HashSet<String>
                         if matches!(k.as_str(), "Rc::new" | "Arc::new" | "Rc::new_cyclic" | "Weak::upgrade" | "Rc::strong_count" | "Arc::strong_count" | "Rc::try_unwrap" | "Rc::get_mut" | "Arc::get_mut" | "Rc::make_mut" | "Arc::make_mut" | "Arc::new_cyclic") {
                             let t = self.tr.expr_ty(e);
                             if self.cx.kind(t) != K::Str && self.cx.kind(t) != K::Vec { self.c = true; }
+                        } else if k == "Default::default" && self.cx.kind(self.tr.expr_ty(e)) == K::Rc {
+                            self.c = true;
                         } else if k == "Option::as_deref" {
                             let recv = match e.kind { ExprKind::MethodCall(_, r, ..) => Some(r), _ => args.first() };
                             if recv.and_then(|r| self.tr.expr_ty_opt(r)).is_some_and(|t| matches!(t.peel_refs().kind(), ty::Adt(_, a) if a.types().next().is_some_and(|u| matches!(self.cx.kind(u.peel_refs()), K::Rc)))) { self.c = true; }

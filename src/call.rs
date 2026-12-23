@@ -119,8 +119,11 @@ pub fn ours<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>, d: DefId) -> String {
         // The same for a static: its field steps out of `cx`.
         let global = if cx && out_of.is_none() && recv.starts_with("cx.") && !recv.starts_with("cx.rc_") { Some(match recv.strip_suffix("[0]") { Some(b) => (b.to_string(), "own_t[0]"), None => (recv.clone(), "own_t") }) } else { None };
         let recv = if let Some(g) = &global { g.1.to_string() } else if out_of.is_some() { "own_t[0]".to_string() } else { recv };
-        let n = f.cx.name(d).1;
-        let n = n.rsplit('.').next().unwrap().to_string() + sfx;
+        let mut n = f.cx.name(d).1.rsplit('.').next().unwrap().to_string();
+        if tcx.trait_of_assoc(d).is_some() && !matches!(f.aty(r).peel_refs().kind(), ty::Dynamic(..)) && f.cx.ours(d) && crate::items::poly(f.cx, d) {
+            n = crate::cx::cap_ident(&format!("{n}{}", f.cx.poly_suffix(d)));
+        }
+        let n = n + sfx;
         if tcx.trait_of_assoc(d).is_none() && !matches!(f.aty(r).peel_refs().kind(), ty::Adt(a, _) if f.cx.ours(a.did())) && !is_trait {
             out.insert(0, recv);
             return format!("{}{sfx}{targs}({})", f.cx.qual(d), out.join(", "));
@@ -240,7 +243,7 @@ pub fn arg<'tcx>(f: &mut Fx<'_, 'tcx>, a: E<'tcx>, want: Option<Ty<'tcx>>, owner
     if let ExprKind::Path(hir::QPath::Resolved(_, p)) = crate::pat::strip(f, a).kind {
         if let Res::Local(id) = p.res { if let Some(c) = f.closures.get(&id).copied() { return closure_lit(f, c); } }
     }
-    if f.cx.fn_like_pub(want, owner) {
+    if f.cx.fn_like_pub(want.peel_refs(), owner) {
         let x = crate::pat::strip(f, a);
         let u = f.cx.callable(f.ety(x)).or_else(|| matches!(f.ety(x).peel_refs().kind(), ty::Dynamic(..)).then(|| f.ety(x).peel_refs()));
         if let Some((_, s)) = u.and_then(|u| f.cx.stored_fn(u, f.env)) {
@@ -311,7 +314,7 @@ pub fn own_str(v: &V) -> String {
 /// A copy of `v`. A bare name or element may be a view here, where `.clone()` would copy the borrow.
 pub fn own(v: &V) -> String {
     if let Some(l) = v.s.strip_prefix("rs.text(\"").and_then(|s| s.strip_suffix("\")")) { return format!("\"{l}\""); }
-    let sure = !v.view && (v.s.contains('.') && v.s.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.'));
+    let sure = !v.view && v.s.contains('.') && v.s.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.') && !v.s.rsplit('.').next().is_some_and(|f| f.chars().all(|c| c.is_ascii_digit()));
     if sure { format!("{}.clone()", v.post()) } else { format!("rs.own({})", v.s) }
 }
 

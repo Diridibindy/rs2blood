@@ -140,7 +140,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
     pub fn todo(&mut self, cat: impl Into<String>, e: E<'tcx>) -> V {
         let r = self.cx.gap(cat, e.span);
         let t = self.aty(e);
-        let ts = if t.is_never() { "()".into() } else { self.ty(t) };
+        let ts = if t.is_never() { "()".into() } else { self.cx.strip_view(self.ty(t)) };
         V::atom(format!("rt.todo<{ts}>({})", crate::lit::str_lit(&r)))
     }
 
