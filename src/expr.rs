@@ -189,8 +189,9 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
     pub fn stored(&mut self, e: E<'tcx>, typed: bool) -> String {
         // `&mut closure` as `&mut dyn FnMut`: a one-item list of the function.
         if let ExprKind::AddrOf(_, m, x) = Self::unblock(e).kind { if m.is_mut() { if let ExprKind::Path(ref q) = Self::unblock(x).kind { if let Res::Local(id) = self.tr.qpath_res(q, Self::unblock(x).hir_id) { if self.closures.contains_key(&id) {
-            let c = self.op(x, false);
             let to = self.aty(e);
+            let own = matches!(self.cx.tcx.upvars_mentioned(self.closures[&id].def_id), None) || self.cx.tcx.upvars_mentioned(self.closures[&id].def_id).is_some_and(|u| u.is_empty());
+            let c = if own { self.fn_value(x, to.peel_refs()).unwrap_or_else(|| self.op(x, false)) } else { self.todo("closure that borrows, in a field", e) };
             let ts = self.ty(to.peel_refs());
             let n = self.t("lent");
             self.emit(format!("let {n}: Vec<{ts}> = [{}]", c.s));
@@ -210,6 +211,15 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
     pub fn ex(&mut self, e: E<'tcx>, typed: bool) -> V {
         let mut t = self.ety(e);
         let adj = self.tr.expr_adjustments(e);
+        if let Some(a) = adj.last() { if let Adjust::Pointer(p) = &a.kind {
+            let to = self.cx.norm(a.target, self.env);
+            let x = match p {
+                ty::adjustment::PointerCoercion::Unsize if self.cx.kind(to) == K::Box => match Self::unblock(e).kind { ExprKind::Call(_, [x]) => Some(x), _ => None },
+                ty::adjustment::PointerCoercion::Unsize => None,
+                _ => Some(e),
+            };
+            if let (Some(x), Some(c)) = (x, self.cx.callable(to)) { if let Some(v) = self.fn_value(x, c) { return v; } }
+        } }
         if let Some(a) = adj.last() { if let (Adjust::Pointer(ty::adjustment::PointerCoercion::Unsize), K::Rc) = (&a.kind, self.cx.kind(self.cx.norm(a.target, self.env))) { let had = adj.len() == 1 && matches!(t.kind(), ty::Adt(_, a) if matches!(a.types().next().map(|t| t.kind()), Some(ty::Dynamic(..)))); if !had { let to = self.cx.norm(a.target, self.env); if let Some(v) = self.rc_dyn(e, t, to) { return v; } } } }
         let mut v = self.raw(e, typed);
         for a in self.tr.expr_adjustments(e) {
@@ -219,6 +229,33 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
             t = to;
         }
         v
+    }
+
+    /// The function `x` as a value of the enum its type `to` becomes.
+    pub fn fn_value(&mut self, x: E<'tcx>, to: Ty<'tcx>) -> Option<V> {
+        let en = self.cx.stored_fn(to, self.env)?;
+        let mut x = Self::unblock(x);
+        while let ExprKind::Cast(y, _) = x.kind { x = Self::unblock(y); }
+        let c = match x.kind {
+            ExprKind::Closure(c) => Some(c),
+            ExprKind::Path(ref q) => match self.tr.qpath_res(q, x.hir_id) {
+                Res::Local(id) => self.closures.get(&id).copied(),
+                Res::Def(DefKind::Fn | DefKind::AssocFn, d) => { let d = self.landed(d, x.hir_id); return Some(crate::call::lift_fn(self, x, d, en)); }
+                _ => None,
+            },
+            _ => None,
+        }?;
+        self.lift_to = Some(en);
+        let s = crate::call::closure_lit(self, c);
+        self.lift_to = None;
+        Some(V::atom(s))
+    }
+
+    /// The impl's function when a path names a trait's.
+    fn landed(&self, d: DefId, at: hir::HirId) -> DefId {
+        if self.cx.tcx.trait_of_assoc(d).is_none() { return d; }
+        let a = self.inst_args(self.tr.node_args(at));
+        match ty::Instance::try_resolve(self.cx.tcx, self.env, d, a) { Ok(Some(i)) => i.def_id(), _ => d }
     }
 
     /// `Box<T>` to `Box<dyn Trait>`: the box moves into the enum.
@@ -238,14 +275,9 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         if matches!(d.kind(), ty::Dynamic(..)) && self.cx.dyn_trait(d).is_none() {
             // A shared closure becomes a value of the enum its type is lifted to.
             let ExprKind::Call(_, [x]) = Self::unblock(e).kind else { return None };
-            let ExprKind::Closure(c) = Self::unblock(x).kind else { return None };
-            let ts = self.cx.abs(|| self.ty(d));
-            if !self.cx.lift.iter().skip(1).any(|l| l.1 == ts) { return None; }
-            self.lift_shared = true;
-            let v = crate::call::closure_lit(self, c);
-            self.lift_shared = false;
+            let v = self.fn_value(x, d)?;
             let a = self.cx.arena(to, self.env);
-            return Some(V::atom(format!("cx.{a}.insert({v})")));
+            return Some(V::atom(format!("cx.{a}.insert({})", v.at(1))));
         }
         self.cx.dyn_trait(d)?;
         if let ty::Adt(_, a) = _from.kind() { if matches!(self.cx.shared_ty(a.types().next()?).kind(), ty::Dynamic(..)) { return None; } }
@@ -325,6 +357,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
                 if self.cx.kind(to) == K::Box { let v = self.ex(x, typed); return self.unsize(v, from, to); }
                 if self.cx.kind(from) == K::Ordering { let v = self.ex(x, false); return cast(&V::atom(format!("rs.cmp_int({})", v.at(1))), self.cx.tcx.types.i32, to); }
                 if from.is_enum() && matches!(from.kind(), ty::Adt(a, _) if self.cx.ours(a.did())) { let v = self.ex(x, false); return cast(&V::atom(format!("{}.discr()", v.post())), self.cx.tcx.types.i64, to); }
+                if matches!(to.kind(), ty::FnPtr(..)) { if let Some(v) = self.fn_value(x, to) { return v; } }
                 if matches!(from.kind(), ty::FnDef(..) | ty::Closure(..) | ty::FnPtr(..)) || from.is_raw_ptr() || to.is_raw_ptr() { return if from.is_raw_ptr() || to.is_raw_ptr() { self.todo("raw pointer cast", e) } else { self.ex(x, typed) }; }
                 let v = self.ex(x, false);
                 cast(&v, from, to)
@@ -784,6 +817,12 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
             self.emit(format!("let {g} = cx.{ar}.at({}).clone()", v.s));
             return V::atom(format!("{g}.call(mut cx{sep}{})", ats.join(", ")));
         } } }
+        if let Some(u) = self.cx.callable(ct).or_else(|| (matches!(ct.kind(), ty::Dynamic(..)) && v.s.contains(['.', '['])).then_some(ct)) { if self.cx.stored_fn(u, self.env).is_some() {
+            let ats: Vec<String> = args.iter().enumerate().map(|(i, a)| crate::call::arg(self, a, sig.as_ref().and_then(|s| s.0.get(i).copied()), None)).collect();
+            let g = self.t("g");
+            self.emit(format!("let {g} = {}", crate::call::own(&v)));
+            return V::atom(format!("{g}.call(mut cx{}{})", if ats.is_empty() { "" } else { ", " }, ats.join(", ")));
+        } }
         // Blood's closures live only as parameters.
         if v.s.contains(['[', '.']) || matches!(self.ety(c).peel_refs().kind(), ty::Dynamic(..)) && v.view { return self.todo("call of a stored closure", e); }
         let ats: Vec<String> = args.iter().enumerate().map(|(i, a)| crate::call::arg(self, a, sig.as_ref().and_then(|s| s.0.get(i).copied()), None)).collect();

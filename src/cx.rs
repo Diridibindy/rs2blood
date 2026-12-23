@@ -78,10 +78,12 @@ pub struct Cx<'tcx> {
     /// `Fn` in their module, wrapped in `<enum>`. `//alias <name> <type>` lines rename a type in the output.
     pub lift: Vec<(String, String)>,
     pub alias: Vec<(String, String)>,
+    /// Function types that values have, by the enum they become.
+    pub stored: RefCell<BTreeMap<String, String>>,
     /// Default bodies of this crate's traits that later crates write out for their own types: `trait.method`, text.
     pub defaults: RefCell<Vec<(String, String)>>,
     pub their_defaults: std::collections::HashMap<String, String>,
-    pub lifted: RefCell<BTreeMap<(String, usize), Vec<Lifted>>>,
+    pub lifted: RefCell<BTreeMap<(String, String), Vec<Lifted>>>,
     pub by_h: Cell<bool>,
     pub holes: RefCell<std::collections::BTreeSet<String>>,
     /// Workspace crate names or `prefix*` patterns treated as translated peers (`RS2BLOOD_OURS` / `RS2BLOOD_CRATES`).
