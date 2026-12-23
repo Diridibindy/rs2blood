@@ -83,6 +83,8 @@ pub fn needs(cx: &Cx<'_>, known_cx: &HashSet<String>, known_io: &HashSet<String>
                     if matches!(self.cx.kind(xt), K::Rc | K::Weak) { self.c = true; }
                     else if let Some(dd) = self.cx.deref_impl(xt) { self.hit(dd); }
                 }
+                // A stored function is called with everything it may need.
+                ExprKind::Call(g, _) if self.cx.callee(self.tr, e).is_none() && self.tr.expr_ty_opt(g).is_some_and(|t| self.cx.callable(t).is_some()) => { self.c = true; self.io = true; }
                 ExprKind::Call(_, args) | ExprKind::MethodCall(_, _, args, _) => if let Some(d) = self.cx.callee(self.tr, e) {
                     if !self.cx.ours(d) {
                         let k = self.cx.short(d);

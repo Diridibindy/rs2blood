@@ -92,6 +92,34 @@ impl<'tcx> Cx<'tcx> {
     }
 
     /// `T` for a type that implements `Iterator<Item = T>` outside our crates.
+    /// The text of a function type.
+    fn fn_text(&self, t: Ty<'tcx>, env: ty::TypingEnv<'tcx>) -> Option<String> {
+        let (i, o) = self.fn_bound(t, rustc_span::def_id::CRATE_DEF_ID.to_def_id())?;
+        Some(if self.setter(t) { format!("fn({}, {}) -> ()", self.closure_args(&i, env), self.ty(o.peel_refs(), env)) } else { format!("fn({}) -> {}", self.closure_args(&i, env), self.ret(o, env)) })
+    }
+
+    /// Function values cannot be kept, so a function type that a value has (`fn(..)`, or `dyn Fn` in a box or `Rc`)
+    /// is an enum over the functions that become one: its name and the function type.
+    pub fn stored_fn(&self, t: Ty<'tcx>, env: ty::TypingEnv<'tcx>) -> Option<(String, String)> {
+        match t.kind() { ty::FnPtr(..) => {} ty::Dynamic(p, _) if p.principal_def_id().is_some_and(|d| !self.ours(d)) && !is_writer(self, t) => {} _ => return None }
+        if t.has_param() { return None; }
+        let s = self.abs(|| self.fn_text(t, env))?;
+        if s.contains("rt.Opaque") || self.lift.first().is_some_and(|l| l.1 == s) { return None; }
+        let mut n = String::from("F");
+        for w in s.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '.').filter(|w| !w.is_empty() && *w != "fn" && *w != "mut" && *w != "view") { let l = w.rsplit('.').next().unwrap(); n.extend(l.chars().next().map(|c| c.to_ascii_uppercase())); n.push_str(&l[1..].replace('_', "")); }
+        n.truncate(40);
+        let h = s.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+        let n = format!("fns.{n}{:04x}", h & 0xffff);
+        self.stored.borrow_mut().insert(n.clone(), s.clone());
+        Some((n, s))
+    }
+
+    /// The function type behind a value one can call: `fn(..)`, `Box<dyn Fn(..)>` or `Rc<dyn Fn(..)>`.
+    pub fn callable(&self, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
+        let t = t.peel_refs();
+        match t.kind() { ty::FnPtr(..) => Some(t), ty::Adt(_, a) if matches!(self.kind(t), K::Box | K::Rc | K::Guard) => { let u = self.shared_ty(a.types().next()?); if matches!(u.kind(), ty::Dynamic(..)) { Some(u) } else { self.callable(u) } } _ => None }
+    }
+
     /// `fn(&mut S) -> &mut f32`.
     pub fn setter(&self, t: Ty<'tcx>) -> bool {
         matches!(t.kind(), ty::FnPtr(s, _) if matches!(s.skip_binder().output().kind(), ty::Ref(_, u, m) if m.is_mut() && u.is_numeric()))
@@ -254,6 +282,7 @@ impl<'tcx> Cx<'tcx> {
             }
             ty::FnPtr(..) => {
                 let (i, o) = self.fn_bound(t, rustc_span::def_id::CRATE_DEF_ID.to_def_id()).unwrap();
+                if let Some((n, _)) = self.stored_fn(t, env) { return n; }
                 // A function that answers one number's place writes to it instead.
                 if self.setter(t) { return format!("fn({}, {}) -> ()", self.closure_args(&i, env), self.ty(o.peel_refs(), env)); }
                 format!("fn({}) -> {}", self.closure_args(&i, env), self.ret(o, env))
@@ -263,6 +292,7 @@ impl<'tcx> Cx<'tcx> {
                 Some(d) if self.ours(d) => { let q = self.abs(|| self.qual(d)); self.dyns.borrow_mut().insert(format!("use\t{q}")); format!("{}Dyn", self.qual(d)) }
                 Some(d) if matches!(self.tcx.item_name(d).as_str(), "Error" | "Any") => "str".into(),
                 Some(_) if is_writer(self, t) => "rs.Writer".into(),
+                _ if self.stored_fn(t, env).is_some() => self.stored_fn(t, env).unwrap().0,
                 _ => match self.fn_bound(t, rustc_span::def_id::CRATE_DEF_ID.to_def_id()) {
                     Some((i, o)) => format!("fn({}) -> {}", self.closure_args(&i, env), self.ret(o, env)),
                     None => "rt.Opaque".into(),
@@ -364,6 +394,7 @@ impl<'tcx> Cx<'tcx> {
         match t.kind() {
             ty::FnPtr(..) => None,
             ty::Param(_) => self.fn_bound(t, owner?),
+            ty::Adt(_, args) if self.kind(t) == K::Box && self.stored_fn(args.types().nth(0).unwrap(), ty::TypingEnv::fully_monomorphized()).is_some() => None,
             ty::Adt(_, args) if self.kind(t) == K::Box => self.fn_like(args.types().nth(0).unwrap(), owner),
             _ => self.fn_bound(t, rustc_span::def_id::CRATE_DEF_ID.to_def_id()),
         }

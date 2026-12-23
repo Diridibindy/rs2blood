@@ -8,8 +8,10 @@ struct Tr { ns: String, name: String, sigs: Vec<Vec<String>>, impls: Vec<(String
 /// Rows are written per crate (`dyn.tsv`) and merged here into `gen/_dyn/`.
 pub fn merge(dirs: &[std::path::PathBuf], out: &Path) {
     let mut ts: BTreeMap<String, Tr> = BTreeMap::new();
+    let mut fns: BTreeMap<String, (String, std::collections::BTreeSet<String>)> = BTreeMap::new();
     for d in dirs {
         for l in crate::lines(&d.join("dyn.tsv")) {
+            if l[0] == "fn" { let f = fns.entry(l[1].clone()).or_default(); f.0 = l[3].clone(); if !l[2].is_empty() { f.1.insert(l[2].clone()); } continue; }
             let t = ts.entry(l[1].clone()).or_default();
             match l[0].as_str() {
                 "trait" => { t.ns = l[2].clone(); t.name = l[3].clone(); }
@@ -24,6 +26,19 @@ pub fn merge(dirs: &[std::path::PathBuf], out: &Path) {
     let dir = out.join("_dyn");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    let mut s = String::from("namespace fns\n");
+    for (n, (sig, mods)) in &fns {
+        let n = &n[4..];
+        let (args, out) = sig.strip_prefix("fn(").and_then(|s| s.split_once(") -> ")).unwrap();
+        let ps = crate::call::split_args(args);
+        let md = |p: &str| if p.starts_with("mut ") { "mut " } else if p.starts_with("move ") { "move " } else { "" };
+        let head: String = ps.iter().enumerate().map(|(i, p)| format!(", {}a{i}: {}", md(p), &p[md(p).len()..])).collect();
+        let pass: String = ps.iter().enumerate().map(|(i, p)| format!(", {}a{i}", md(p))).collect();
+        let vs: Vec<(String, &String)> = mods.iter().map(|m| (crate::call::module_variant(m), m)).collect();
+        s.push_str(&format!("\nenum {n} {{\n{}Gone\n}}\n\nfn {n}.call(me: {n}, mut cx: rs.Cx{head}) -> {out} needs {{ std.sys.Host }} {{\nmatch me {{\n{}.Gone => rt.panic(\"no such function\")\n}}\n}}\n",
+            vs.iter().map(|(v, m)| format!("{v}({m}.Fn{n})\n")).collect::<String>(), vs.iter().map(|(v, _)| format!(".{v}(f) => f.call(mut cx{pass})\n")).collect::<String>()));
+    }
+    std::fs::write(dir.join("fns.blood"), crate::out::indent(&s)).unwrap();
     for t in ts.values().filter(|t| t.used && !t.name.is_empty()) {
         let n = format!("{}Dyn", t.name);
         let vs: Vec<String> = t.impls.iter().map(|(v, ty)| format!("{v}(Vec<{ty}>),")).chain(std::iter::once("Gone,".to_string())).collect();

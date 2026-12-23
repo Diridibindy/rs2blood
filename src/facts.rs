@@ -158,8 +158,7 @@ impl<'tcx> Cx<'tcx> {
         let ns = std::mem::take(&mut *self.cur_ns.borrow_mut());
         let s = self.ty(u, env);
         *self.cur_ns.borrow_mut() = ns;
-        let s = self.lift.iter().skip(1).find(|l| l.1 == s).map_or(s, |l| l.0.clone());
-        let named = self.lift.iter().skip(1).any(|l| l.0 == s);
+        let named = s.starts_with("fns.");
         let mut n = String::from("rc_");
         // Crates named by a `prefix*` pattern leave the prefix out.
         let s2 = self.workspace_crates.iter().filter_map(|p| p.strip_suffix('*')).find_map(|p| s.strip_prefix(p)).unwrap_or(&s);
