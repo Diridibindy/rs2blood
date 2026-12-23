@@ -184,6 +184,12 @@ impl<'tcx> Cx<'tcx> {
         format!("_{l}")
     }
 
+    /// The type behind a field that is a `&'static T`: the struct holds its own copy, or it could not leave its place.
+    pub fn static_field(&self, f: DefId) -> Option<Ty<'tcx>> {
+        let ty::Ref(r, u, m) = self.tcx.type_of(f).instantiate_identity().skip_norm_wip().kind() else { return None };
+        (r.is_static() && !m.is_mut() && matches!(u.kind(), ty::Adt(..))).then_some(u)
+    }
+
     pub fn raw_name(&self, d: DefId) -> (String, String) {
         let tcx = self.tcx;
         // Items of a type live beside the type, whichever module the impl is in.

@@ -991,7 +991,7 @@ pub fn rs.cmp_int(o: Ordering) -> i32 { match o { .Less => -1, .Equal => 0, .Gre
 pub fn rs.opt_list<T: std.Clone>(o: Option<[T]>) -> Option<Vec<T>> { match o { .Some(v) => .Some(v.to_vec()), .None => .None } }
 
 /// `anyhow::Error`: messages from the outermost context to the first cause.
-@derive(Clone, Show)
+@derive(Show)
 pub struct rs.AnyError { chain: Vec<str> }
 pub fn rs.any(move s: str) -> rs.AnyError { rs.AnyError { chain: [move s] } }
 pub fn rs.any_ctx(move e: rs.AnyError, move s: str) -> rs.AnyError {

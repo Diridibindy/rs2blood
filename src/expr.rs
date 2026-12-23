@@ -680,6 +680,8 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
             if self.cx.kind(self.ety(x.expr)) == K::Phantom { continue; }
             let n = field(x.ident.as_str());
             let s = self.nested(|f| V::bin(f.stored(x.expr, true), 1)).s;
+            let copied = a.all_fields().any(|f| f.name == x.ident.name && self.cx.static_field(f.did).is_some_and(|t| !self.cx.is_copy(t, self.env)));
+            let s = if copied && !s.ends_with(".to_owned()") { V::bin(s, 1).at(20) + ".to_owned()" } else { s };
             out.push(if s == n { n } else { format!("{n}: {s}") });
         }
         if let hir::StructTailExpr::Base(b) = tail { let s = self.val(b, true); out.push(format!("..{s}")); }

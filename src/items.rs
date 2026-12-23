@@ -282,6 +282,7 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
             // Text and slices behind references are the struct's own copy here.
             let s = match t.kind() { ty::Ref(_, u, m) if !m.is_mut() && matches!(u.kind(), ty::Slice(_)) => { let s = self.cx.ty(t, env); format!("Vec<{}>", &s[1..s.len() - 1]) } _ => self.cx.ty(t, env) };
             let s = if let (K::Opt, ty::Adt(_, a)) = (self.cx.kind(t), t.kind()) { match a.types().next().unwrap().kind() { ty::Ref(_, u, _) if matches!(u.kind(), ty::Slice(_)) => { let s = self.cx.ty(t, env); format!("Option<Vec<{}>>", &s[8..s.len() - 2]) } _ => s } } else { s };
+            let s = if self.cx.static_field(f.did).is_some() { self.cx.strip_view(s) } else { s };
             Some((field(f.name.as_str()), if s.starts_with("fn(") { s } else { s.replace("view str", "str") }))
         }).collect()
     }
