@@ -803,3 +803,44 @@ pub fn rs.back<T>(move v: Vec<T>) -> T { rs.some(v.try_pop()) }
 pub fn rs.opt_vec<T>(move o: Option<T>) -> Vec<T> { match move o { .Some(x) => [move x], .None => [] } }
 pub fn rs.opt_slice<T>(mut v: Vec<T>) -> Option<[T]> { if v.len() > 0 { .Some(v.slice_mut(0, 1)) } else { .None } }
 pub fn rs.pop<T>(mut v: Vec<T>) -> T { rs.some(v.try_pop()) }
+pub fn rs.u8_wrapping_add_signed(x: u8, rhs: i8) -> u8 { rs.u8_wrapping_add(x, rhs.to_u8()) }
+pub fn rs.u16_wrapping_add_signed(x: u16, rhs: i16) -> u16 { rs.u16_wrapping_add(x, rhs.to_u16()) }
+pub fn rs.u32_wrapping_add_signed(x: u32, rhs: i32) -> u32 { x.wrapping_add(rhs.to_u32()) }
+pub fn rs.u64_wrapping_add_signed(x: u64, rhs: i64) -> u64 { x.wrapping_add(rhs.to_u64()) }
+pub fn rs.i8_wrapping_add_unsigned(x: i8, rhs: u8) -> i8 { rs.i8_wrapping_add(x, rhs.to_i8()) }
+pub fn rs.i16_wrapping_add_unsigned(x: i16, rhs: u16) -> i16 { rs.i16_wrapping_add(x, rhs.to_i16()) }
+pub fn rs.i32_wrapping_add_unsigned(x: i32, rhs: u32) -> i32 { x.wrapping_add(rhs.to_i32()) }
+pub fn rs.i64_wrapping_add_unsigned(x: i64, rhs: u64) -> i64 { x.wrapping_add(rhs.to_i64()) }
+pub fn rs.u8_ilog2(x: u8) -> u32 { 7 - x.leading_zeros().to_u32() }
+pub fn rs.u16_ilog2(x: u16) -> u32 { 15 - x.leading_zeros().to_u32() }
+pub fn rs.u32_ilog2(x: u32) -> u32 { 31 - x.leading_zeros() }
+pub fn rs.u64_ilog2(x: u64) -> u32 { 63 - x.leading_zeros().to_u32() }
+pub fn rs.i8_ilog2(x: i8) -> u32 { rs.u8_ilog2(x.to_u8()) }
+pub fn rs.i16_ilog2(x: i16) -> u32 { rs.u16_ilog2(x.to_u16()) }
+pub fn rs.i32_ilog2(x: i32) -> u32 { rs.u32_ilog2(x.to_u32()) }
+pub fn rs.i64_ilog2(x: i64) -> u32 { rs.u64_ilog2(x.to_u64()) }
+pub fn rs.u64_ilog10(x: u64) -> u32 {
+    let v = x
+    let n: u32 = 0
+    while v >= 10 { v /= 10; n += 1 }
+    n
+}
+pub fn rs.u8_ilog10(x: u8) -> u32 { rs.u64_ilog10(x.to_u64()) }
+pub fn rs.u16_ilog10(x: u16) -> u32 { rs.u64_ilog10(x.to_u64()) }
+pub fn rs.u32_ilog10(x: u32) -> u32 { rs.u64_ilog10(x.to_u64()) }
+pub fn rs.i8_ilog10(x: i8) -> u32 { rs.u64_ilog10(x.to_u64()) }
+pub fn rs.i16_ilog10(x: i16) -> u32 { rs.u64_ilog10(x.to_u64()) }
+pub fn rs.i32_ilog10(x: i32) -> u32 { rs.u64_ilog10(x.to_u64()) }
+pub fn rs.i64_ilog10(x: i64) -> u32 { rs.u64_ilog10(x.to_u64()) }
+pub fn rs.u64_saturating_pow(x: u64, exp: u32) -> u64 {
+    let r: u64 = 1
+    let b = x
+    let e = exp
+    while e > 0 {
+        if (e & 1) != 0 { r = r.saturating_mul(b) }
+        e >>= 1
+        if e > 0 { b = b.saturating_mul(b) }
+    }
+    r
+}
+pub fn rs.u32_saturating_pow(x: u32, exp: u32) -> u32 { let v = rs.u64_saturating_pow(x.to_u64(), exp); if v > std.u32.MAX.to_u64() { std.u32.MAX } else { v.to_u32() } }

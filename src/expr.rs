@@ -20,7 +20,7 @@ pub fn variant_path(f: &Fx<'_, '_>, variant: DefId) -> String {
 pub fn static_text(f: &Fx<'_, '_>, d: DefId) -> String {
     if !crate::items::in_cx(f.cx, d) { return f.cx.qual(d); }
     let (ns, n) = f.cx.name(d);
-    format!("cx.{}.{}", ns.replace('.', "_"), n.replace('.', "_").to_lowercase())
+    format!("cx.{}.{}", crate::cx::cap_ident(&ns.replace('.', "_")), n.replace('.', "_").to_lowercase())
 }
 
 pub fn path_text(f: &Fx<'_, '_>, q: &QPath<'_>, id: HirId) -> String {
@@ -344,7 +344,8 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
             ExprKind::Struct(_, fs, _) => {
                 let mut g = |f: &mut Self, n: &str| fs.iter().find(|x| x.ident.as_str() == n).map(|x| { let ty = !is_lit(x.expr) || f.copy(f.ety(x.expr)); f.op(x.expr, ty).at(11) }).unwrap_or_default();
                 let (lo, hi) = (g(self, "start"), g(self, "end"));
-                Some((lo, if n == "RangeToInclusive" { format!("{} + 1", g(self, "last")) } else { hi }))
+                let hi = if n == "RangeToInclusive" { let e = if !hi.is_empty() { hi } else { g(self, "last") }; format!("{e} + 1") } else { hi };
+                Some((lo, hi))
             }
             ExprKind::Call(_, [a, b]) if n == "RangeInclusive" => { let (a, b) = (self.op(a, true), self.op(b, true)); Some((a.at(11), format!("{} + 1", b.at(11)))) }
             ExprKind::Path(_) if n == "RangeFull" => Some((String::new(), String::new())),
@@ -424,8 +425,20 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
             let va = self.ex(a, false);
             let vb = self.op(b, false);
             if ours {
-                let sfx = if ta == tb { String::new() } else { match tb.kind() { ty::Adt(x, _) => format!("_{}", self.cx.tcx.item_name(x.did()).to_string().to_lowercase()), _ => format!("_{tb}") } };
-                return V::atom(format!("{}.{n}{sfx}({})", va.post(), vb.s));
+                let mut meth = None;
+                if let Some(d) = d {
+                    let args = self.cx.tcx.erase_and_anonymize_regions(self.tr.node_args(e.hir_id));
+                    if let Ok(Some(inst)) = ty::Instance::try_resolve(self.cx.tcx, self.env, d, args) {
+                        if self.cx.ours(inst.def_id()) {
+                            meth = Some(self.cx.name(inst.def_id()).1.rsplit('.').next().unwrap().to_string());
+                        }
+                    }
+                }
+                let call_name = meth.unwrap_or_else(|| {
+                    let sfx = if ta == tb { String::new() } else { format!("_{}", self.cx.type_tag(tb)) };
+                    format!("{n}{sfx}")
+                });
+                return V::atom(format!("{}.{call_name}({})", va.post(), vb.s));
             }
             let k = format!("op_{}_{}_{}", self.k_name(ta), n, self.k_name(tb));
             return self.want(&k, vec![va.s, vb.s], &[self.aty(a), self.aty(b)], self.ety(e), e);
@@ -479,6 +492,14 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         let r = if matches!(o, BinOpKind::Shl | BinOpKind::Shr) { self.shift_rhs(b, ta, tb) } else { self.op(b, true) };
         let l = self.lhs(a);
         if computed(&l) { return self.todo("compound assignment to a computed place", e); }
+        if ta.is_bool() {
+            return match o {
+                BinOpKind::BitAnd => V::bin(format!("{l} = {l} && {}", r.at(4)), 0),
+                BinOpKind::BitOr => V::bin(format!("{l} = {l} || {}", r.at(3)), 0),
+                BinOpKind::BitXor => V::bin(format!("{l} = {l} != {}", r.at(6)), 0),
+                _ => V::bin(format!("{l} {s}= {}", r.at(1)), 0),
+            };
+        }
         V::bin(format!("{l} {s}= {}", r.at(1)), 0)
     }
 

@@ -70,7 +70,7 @@ fn over<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, s: &str, et: Ty<'tcx>, how: How, rev: bo
     f.in_loop(label, format!("for {i} in 0..{s}.len()"), |f| {
         let ix = if rev { format!("{s}.len() - 1 - {i}") } else { i.clone() };
         let place = if rev { let j = f.t("j"); f.emit(format!("let {j} = {ix}")); format!("{s}[{j}]") } else { format!("{s}[{i}]") };
-        if how == How::Mut || f.mode.contains("alias") { return k(f, V::place(place)); }
+        if how == How::Mut || f.mode.contains("alias") || matches!(et.peel_refs().kind(), ty::Param(_)) { return k(f, V::place(place)); }
         let ts = f.cx.elem(et, f.env);
         let x = hint.clone().unwrap_or_else(|| f.t("x"));
         if ts == "str" { f.emit(format!("let {x}: view str = {place}")); k(f, V::place(x).viewed()) }
@@ -201,6 +201,26 @@ pub fn each<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, e: E<'tcx>, rev: bool, k: Sink<'_, '
             map_loop(f, &s, f.aty(r), &w, rev, k)
         }
         "BTreeMap::iter" | "BTreeMap::keys" | "BTreeMap::values" | "BTreeMap::iter_mut" | "BTreeMap::values_mut" => { let s = seq(f, r); let w = m.rsplit("::").next().unwrap().to_string(); bmap_loop(f, &s, f.aty(r), &w, rev, e, k) }
+        "BTreeMap::range" | "BTreeSet::range" => {
+            let s = seq(f, r);
+            if let Some((lo, hi)) = btree_bounds(f, &args[0]) {
+                let n = f.t("rng");
+                f.emit(format!("let {n} = {s}.range_cloned({lo}, {hi})"));
+                if m.starts_with("BTreeSet") {
+                    over(f, &n, elem(f, f.aty(r)), How::Ref, rev, k);
+                } else {
+                    let i = f.t("i");
+                    let l = f.next_label.take();
+                    let el = if rev { format!("{n}[{n}.len() - 1 - {i}]") } else { format!("{n}[{i}]") };
+                    f.in_loop(l, format!("for {i} in 0..{n}.len()"), |f| {
+                        k(f, V { parts: vec![V::place(format!("{el}.0")), V::place(format!("{el}.1"))], ..V::default() })
+                    });
+                }
+            } else {
+                let x = f.todo(format!("std: {}", m.to_lowercase().replace("::", "_")), e);
+                f.emit(x.s);
+            }
+        }
         "HashSet::iter" | "IndexSet::iter" => { let s = seq(f, r); let n = f.t("xs"); f.emit(format!("let {n} = {s}.items_view()")); over(f, &n, elem(f, f.aty(r)), How::Ref, rev, k) }
         "BTreeSet::iter" => { let s = seq(f, r); let n = f.t("xs"); f.emit(format!("let {n} = {s}.to_vec_cloned()")); over(f, &n, elem(f, f.aty(r)), How::Ref, rev, k) }
         "Vec::drain" | "VecDeque::drain" => {
@@ -324,6 +344,45 @@ fn map_loop<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, s: &str, _t: Ty<'tcx>, w: &str, rev:
         "values" | "values_mut" => k(f, V::place(vp)),
         _ => k(f, V { parts: vec![V::place(kp), V::place(vp)], ..V::default() }),
     });
+}
+
+fn btree_bounds<'tcx>(f: &mut Fx<'_, 'tcx>, r: E<'tcx>) -> Option<(String, String)> {
+    let r = crate::pat::strip(f, r);
+    let t = f.ety(r);
+    if f.k(t) == K::Range {
+        let ty::Adt(a, _) = t.kind() else { return None };
+        let rn = f.cx.tcx.item_name(a.did()).to_string();
+        let (lo_v, hi_v) = f.bounds(r)?;
+        let lo = match lo_v { Some(v) => format!("std.Bound.Included {{ value: {} }}", v.s), None => "std.Bound.Unbounded".into() };
+        let hi = match hi_v {
+            Some(v) => format!("std.Bound.{} {{ value: {} }}", if rn.ends_with("Inclusive") { "Included" } else { "Excluded" }, v.s),
+            None => "std.Bound.Unbounded".into(),
+        };
+        return Some((lo, hi));
+    }
+    if let ExprKind::Tup([a, b]) = r.kind {
+        let mk = |f: &mut Fx<'_, 'tcx>, e: E<'tcx>| -> Option<String> {
+            let e = crate::pat::strip(f, e);
+            match e.kind {
+                ExprKind::Path(ref q) => {
+                    let d = f.tr.qpath_res(q, e.hir_id).opt_def_id()?;
+                    let n = f.cx.tcx.item_name(if matches!(f.cx.tcx.def_kind(d), rustc_hir::def::DefKind::Ctor(..)) { f.cx.tcx.parent(d) } else { d }).to_string();
+                    (n == "Unbounded").then(|| "std.Bound.Unbounded".into())
+                }
+                ExprKind::Call(c, [x]) => {
+                    let d = f.cx.callee(f.tr, e).or_else(|| if let ExprKind::Path(ref q) = c.kind { f.tr.qpath_res(q, c.hir_id).opt_def_id() } else { None })?;
+                    let n = f.cx.tcx.item_name(if matches!(f.cx.tcx.def_kind(d), rustc_hir::def::DefKind::Ctor(..)) { f.cx.tcx.parent(d) } else { d }).to_string();
+                    if matches!(n.as_str(), "Included" | "Excluded") {
+                        let v = f.op(crate::pat::strip(f, x), true);
+                        Some(format!("std.Bound.{n} {{ value: {} }}", v.s))
+                    } else { None }
+                }
+                _ => None,
+            }
+        };
+        return Some((mk(f, a)?, mk(f, b)?));
+    }
+    None
 }
 
 fn bmap_loop<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, s: &str, _t: Ty<'tcx>, w: &str, rev: bool, e: E<'tcx>, k: Sink<'_, 'a, 'tcx>) {
@@ -451,10 +510,10 @@ fn each_into<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, e: E<'tcx>, k: Sink<'_, 'a, 'tcx>) 
     let e = Fx::unblock(e);
     if let ExprKind::Block(b, None) = e.kind { if let Some(x) = b.expr { for s in b.stmts { f.stmt_pub(s); } return each_into(f, x, k); } }
     let t = f.ety(e);
-    if is_iter(f, t) || f.k(t) == K::Range { each(f, e, false, k) } else { into_iter(f, e, t, false, k) }
+    if is_iter(f, t) || f.k(t) == K::Range || meth(f, e).is_some() { each(f, e, false, k) } else { into_iter(f, e, t, false, k) }
 }
 
-fn each_into_rev<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, e: E<'tcx>, k: Sink<'_, 'a, 'tcx>) { let t = f.ety(e); if is_iter(f, t) || f.k(t) == K::Range { each(f, e, true, k) } else { into_iter(f, e, t, true, k) } }
+fn each_into_rev<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, e: E<'tcx>, k: Sink<'_, 'a, 'tcx>) { let t = f.ety(e); if is_iter(f, t) || f.k(t) == K::Range || meth(f, e).is_some() { each(f, e, true, k) } else { into_iter(f, e, t, true, k) } }
 
 fn each_vec<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, e: E<'tcx>, rev: bool, k: Sink<'_, 'a, 'tcx>) {
     let l = f.next_label.take();
@@ -475,6 +534,14 @@ fn opt_arg<'tcx>(f: &Fx<'_, 'tcx>, c: E<'tcx>) -> Option<Ty<'tcx>> {
 
 /// `Vec<Item>` holding everything the iterator yields.
 pub fn to_vec<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, e: E<'tcx>) -> String {
+    if f.inlined > 24 { return f.todo("deep iterator pipeline", e).s; }
+    f.inlined += 1;
+    let res = to_vec_inner(f, e);
+    f.inlined -= 1;
+    res
+}
+
+fn to_vec_inner<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, e: E<'tcx>) -> String {
     let t = f.ety(e);
     let it = f.cx.iter_item(t.peel_refs()).or_else(|| match f.k(t) { K::Vec | K::Slice | K::Array => { let et = elem(f, t); Some(if t.is_ref() { Ty::new_imm_ref(f.cx.tcx, f.cx.tcx.lifetimes.re_erased, et) } else { et }) } _ => None });
     if !t.is_ref() && f.k(t) == K::Vec { return f.val(e, false); }

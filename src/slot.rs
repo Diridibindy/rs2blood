@@ -26,7 +26,7 @@ pub fn slot_probe<'tcx>(f: &Fx<'_, 'tcx>, e: E<'tcx>) -> bool {
     let Some((n, r, _)) = method(f, e) else { return false };
     let k = f.k(f.ety(r));
     match n.as_str() {
-        "slice::get_mut" | "VecDeque::get_mut" | "HashMap::get_mut" | "IndexMap::get_mut" | "slice::last_mut" | "slice::first_mut" => true,
+        "slice::get_mut" | "VecDeque::get_mut" | "HashMap::get_mut" | "IndexMap::get_mut" | "BTreeMap::get_mut" | "slice::last_mut" | "slice::first_mut" => true,
         "Iterator::find" => method(f, r).is_some_and(|m| m.0 == "slice::iter_mut"),
         "Option::as_deref_mut" | "Option::as_mut" => false,
         _ => { let _ = k; false }
@@ -57,6 +57,19 @@ pub fn slot<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>) -> Option<Slot> {
             let k = crate::call::arg_ref(f, &args[0]);
             let (n, s) = (f.t("at"), f.t("vals"));
             Slot { test: Test::Some(format!("{v}.index_of_opt({k})"), n.clone()), pre: vec![format!("let {s} = {v}.values_view_mut()")], place: format!("{s}[{n}]"), seq: 2 }
+        }
+        "BTreeMap::get_mut" => {
+            let k_arg = crate::pat::strip(f, &args[0]);
+            let kt = f.ety(k_arg).peel_refs();
+            let k = crate::call::arg_ref(f, &args[0]);
+            let kn = f.t("key");
+            let lv = f.t("bval");
+            let k_owned = if f.copy(kt) { k } else { format!("{k}.clone()") };
+            let k_put = if f.copy(kt) { kn.clone() } else { format!("move {kn}") };
+            f.emit(format!("let {kn} = {k_owned}"));
+            f.emit(format!("let {lv} = rs.opt_vec({v}.remove({kn}))"));
+            f.opened(lv.clone(), format!("if {lv}.len() > 0 {{\n{v}.insert({k_put}, rs.pop(mut {lv}))\n}}"));
+            Slot { test: Test::Bool(format!("{lv}.len() > 0")), pre: vec![], place: format!("{lv}[0]"), seq: 1 }
         }
         "Iterator::find" => {
             let v = base(f, method(f, r)?.1);
@@ -106,9 +119,32 @@ pub fn place_v<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>) -> Option<V> {
         }
         "Entry::or_insert" | "Entry::or_insert_with" | "Entry::or_default" => {
             let (m, mr, margs) = method(f, r)?;
-            if !m.ends_with("::entry") || f.k(f.ety(mr)) != K::Map { return None; }
+            let mk = f.k(f.ety(mr));
+            if !m.ends_with("::entry") || !matches!(mk, K::Map | K::BMap) { return None; }
             let v = base(f, mr);
             let k = f.val(&margs[0], true);
+            if mk == K::BMap {
+                let kt = f.ety(&margs[0]).peel_refs();
+                let vt = f.ety(e).peel_refs();
+                let kn = f.t("key");
+                let lv = f.t("bval");
+                let vts = f.ty(vt);
+                f.emit(format!("let {kn} = {k}"));
+                let fallback = match (n.as_str(), args) {
+                    ("Entry::or_insert", [d]) => f.nested(|f| V::bin(f.val(d, true), 1)).s,
+                    ("Entry::or_default", _) => crate::stdmap::default_of(f, vt),
+                    (_, [d]) => match Fx::unblock(d).kind {
+                        ExprKind::Closure(c) => f.nested(|f| crate::call::apply(f, c, vec![])).s,
+                        _ => format!("{}()", f.ex(d, true).s),
+                    },
+                    _ => return None,
+                };
+                let old_mv = if f.copy(vt) { "old" } else { "move old" };
+                let k_put = if f.copy(kt) { kn.clone() } else { format!("move {kn}") };
+                f.emit(format!("let {lv}: Vec<{vts}> = [match {v}.remove({kn}) {{\n.Some(old) => {old_mv}\n.None => {fallback}\n}}]"));
+                f.opened(lv.clone(), format!("{v}.insert({k_put}, rs.back(move {lv}))"));
+                return Some(V { seq: 1, ..V::place(format!("{lv}[0]")) });
+            }
             let (at, s) = (f.t("at"), f.t("vals"));
             match (n.as_str(), args) {
                 ("Entry::or_insert", [d]) => { let d = f.nested(|f| V::bin(f.val(d, true), 1)); f.emit(format!("let {at} = {v}.ensure({k}, {})", d.s)); }

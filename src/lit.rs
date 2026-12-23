@@ -37,7 +37,7 @@ pub fn lit(l: &LitKind, t: Ty<'_>, typed: bool) -> String {
         LitKind::CStr(..) => "\"\"".into(),
         LitKind::Byte(b) => if typed { ch(*b as u32).unwrap_or(b.to_string()) } else { format!("{b}u8") },
         LitKind::Char(c) => if typed { ch(*c as u32).unwrap_or((*c as u32).to_string()) } else { format!("{}u32", *c as u32) },
-        LitKind::Int(n, _) => if t.is_floating_point() { format!("{}.0{sfx}", n.get()) } else { format!("{}{sfx}", n.get()) },
+        LitKind::Int(n, _) => if t.is_floating_point() { format!("{}.0{sfx}", n.get()) } else if n.get() > u64::MAX as u128 { format!("rt.todo<{}>(\"128-bit literal\")", if matches!(t.kind(), ty::Int(_)) { "i64" } else { "u64" }) } else { format!("{}{sfx}", n.get()) },
         LitKind::Float(s, _) => {
             let _: Option<LitFloatType> = None;
             let s = s.as_str().replace('_', "");

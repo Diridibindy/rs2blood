@@ -46,7 +46,7 @@ impl<'tcx> Cx<'tcx> {
         if of.is_some_and(|t| self.ours(t)) { return if muts && !self.adopted.contains_key(&self.name(of.unwrap()).0) { Fact::Pair } else { Fact::None }; }
         if of.is_some() && !muts { return Fact::None; }
         let id = d.expect_local();
-        let body = tcx.hir_body_owned_by(id);
+        let Some(body) = tcx.hir_maybe_body_owned_by(id) else { return Fact::None; };
         let method = tcx.opt_associated_item(d).is_some_and(|a| a.is_method());
         let me: Option<Ty<'tcx>> = sig.inputs().first().filter(|_| method).map(|t| self.norm(*t, env));
         if let (ty::Ref(_, a, m), Some(ty::Ref(_, b, n))) = (out.kind(), me.map(|t| t.kind())) {
@@ -145,7 +145,7 @@ impl<'tcx> Cx<'tcx> {
         *self.cur_ns.borrow_mut() = ns;
         let mut n = String::from("rc_");
         for c in s.chars() { if c.is_alphanumeric() { n.push(c) } else if !n.ends_with('_') { n.push('_') } }
-        let n = n.trim_end_matches('_').to_string();
+        let n = crate::cx::cap_ident(n.trim_end_matches('_'));
         // Closures and type parameters have no arena of their own.
         let open = u.walk().any(|a| a.as_type().is_some_and(|t| matches!(t.kind(), ty::Param(_) | ty::FnPtr(..)) || matches!(t.kind(), ty::Dynamic(p, _) if p.principal_def_id().is_none_or(|d| !self.ours(d)))));
         let s = if open { "rt.Opaque".to_string() } else { s };
@@ -172,8 +172,24 @@ impl<'tcx> Cx<'tcx> {
     pub fn dyn_variant(&self, t: Ty<'tcx>, env: ty::TypingEnv<'tcx>) -> String {
         let s = self.abs(|| self.ty(t, env));
         let mut o = String::new();
-        for w in s.split(|c: char| "<>, []();".contains(c)).filter(|w| !w.is_empty()) { let w = w.rsplit('.').next().unwrap(); o.push_str(&w[..1].to_uppercase()); o.push_str(&w[1..]); }
-        o
+        for w in s.split(|c: char| "<>, []();".contains(c)).filter(|w| !w.is_empty()) {
+            let mut segs: Vec<&str> = w.split('.').collect();
+            let last = segs.pop().unwrap();
+            if let Some(prev) = segs.pop() {
+                let prev = prev.trim_start_matches('_');
+                if !segs.is_empty() && !prev.is_empty() && prev.replace('_', "").to_lowercase() != last.replace('_', "").to_lowercase() {
+                    o.push_str(&prev[..1].to_uppercase());
+                    o.push_str(&prev[1..]);
+                    o.push('_');
+                }
+            }
+            let last = last.trim_start_matches('_');
+            if !last.is_empty() {
+                o.push_str(&last[..1].to_uppercase());
+                o.push_str(&last[1..]);
+            }
+        }
+        crate::cx::cap_ident(&o)
     }
 }
 

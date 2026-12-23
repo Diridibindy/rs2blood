@@ -11,7 +11,18 @@ const KEYWORDS: &str = " namespace priv fn struct enum const test requires ensur
 pub fn kw(s: &str) -> String {
     let s = s.trim_start_matches("r#");
     if s == "self" { return "me".into(); }
-    if KEYWORDS.contains(&format!(" {s} ")) || s == "_" { format!("{s}_") } else { s.to_string() }
+    let r = if KEYWORDS.contains(&format!(" {s} ")) || s == "_" { format!("{s}_") } else { s.to_string() };
+    cap_ident(&r)
+}
+
+/// Blood limits identifiers to 128 bytes; deterministically hash-truncate longer names.
+pub fn cap_ident(s: &str) -> String {
+    if s.len() <= 112 { return s.to_string(); }
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.as_bytes() { h ^= *b as u64; h = h.wrapping_mul(0x100_0000_01b3); }
+    let mut cut = 94;
+    while !s.is_char_boundary(cut) { cut -= 1; }
+    format!("{}_{h:016x}", s[..cut].trim_end_matches('_'))
 }
 
 /// Field names live in their own scope, so only true reserved words need a new spelling.
@@ -63,6 +74,7 @@ pub struct Cx<'tcx> {
     pub holes: RefCell<std::collections::BTreeSet<String>>,
     /// Workspace crate names or `prefix*` patterns treated as translated peers (`RS2BLOOD_OURS` / `RS2BLOOD_CRATES`).
     pub workspace_crates: Vec<String>,
+    pub ty_depth: Cell<u8>,
 }
 
 pub fn matches_crate_pattern(name: &str, patterns: &[String]) -> bool {
@@ -163,7 +175,7 @@ impl<'tcx> Cx<'tcx> {
             if matches!(tcx.def_kind(p), DefKind::Impl { .. }) {
                 let t = tcx.type_of(p).instantiate_identity().skip_norm_wip();
                 let suffix = self.trait_suffix(p);
-                let item = format!("{item}{suffix}");
+                let item = cap_ident(&format!("{item}{suffix}"));
                 if let ty::Adt(a, _) = t.peel_refs().kind() {
                     if self.ours(a.did()) {
                         let (ns, n) = self.name(a.did());
@@ -193,17 +205,60 @@ impl<'tcx> Cx<'tcx> {
         (self.mod_ns(d), names.join("_"))
     }
 
+    pub fn type_tag(&self, t: Ty<'tcx>) -> String {
+        self.type_tag_in(t, 0)
+    }
+
+    fn type_tag_in(&self, t: Ty<'tcx>, depth: usize) -> String {
+        if depth > 3 { return self.head_name(t).to_lowercase(); }
+        let s = match t.peel_refs().kind() {
+            ty::Slice(e) => format!("slice_{}", self.type_tag_in(e, depth + 1)),
+            ty::Array(e, _) => format!("array_{}", self.type_tag_in(e, depth + 1)),
+            ty::Tuple(ts) if ts.is_empty() => "unit".into(),
+            ty::Tuple(ts) => format!("tuple_{}", ts.iter().map(|x| self.type_tag_in(x, depth + 1)).collect::<Vec<_>>().join("_")),
+            ty::Adt(a, args) => {
+                let mut base = self.tcx.item_name(a.did()).to_string().to_lowercase();
+                let ts: Vec<String> = args.types().filter(|x| !matches!(x.kind(), ty::Param(_))).map(|x| self.type_tag_in(x, depth + 1)).collect();
+                if !ts.is_empty() && depth < 2 { base.push('_'); base.push_str(&ts.join("_")); }
+                base
+            }
+            _ => self.head_name(t).to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect(),
+        };
+        cap_ident(&s)
+    }
+
     /// `From<A>` and friends can be implemented many times for one type: keep the names apart.
     fn trait_suffix(&self, imp: DefId) -> String {
         let tcx = self.tcx;
-        if !matches!(tcx.def_kind(imp), DefKind::Impl { of_trait: true }) { return String::new(); }
+        let t = tcx.type_of(imp).instantiate_identity().skip_norm_wip();
+        if !matches!(tcx.def_kind(imp), DefKind::Impl { of_trait: true }) {
+            // Inherent impl specialized on concrete generic arguments, e.g. `impl Libm<f32>`.
+            if let ty::Adt(_, args) = t.peel_refs().kind() {
+                let concrete: Vec<String> = args.types().filter(|x| !matches!(x.kind(), ty::Param(_))).map(|x| self.type_tag(x)).collect();
+                if !concrete.is_empty() { return format!("_{}", concrete.join("_")); }
+            }
+            return String::new();
+        }
         let tr = tcx.impl_trait_ref(imp).skip_binder();
         let n = tcx.item_name(tr.def_id).to_string();
         if self.ours(tr.def_id) { return String::new(); }
-        if n == "Debug" { return "_debug".into(); }
         let mut s = String::new();
+        if n == "Debug" { s.push_str("_debug"); }
+        else if matches!(n.as_str(), "LowerHex" | "UpperHex" | "LowerExp" | "UpperExp" | "Binary" | "Octal" | "Pointer") {
+            s.push('_');
+            s.push_str(&n.to_lowercase());
+        }
+        if let ty::Ref(_, _, m) = tr.self_ty().kind() {
+            if matches!(n.as_str(), "IntoIterator" | "Add" | "Sub" | "Mul" | "Div" | "Rem" | "BitAnd" | "BitOr" | "BitXor" | "Shl" | "Shr" | "Neg" | "Not" | "Index" | "IndexMut") {
+                s.push_str(if m.is_mut() { "_mut" } else { "_ref" });
+            }
+        }
+        if let ty::Adt(_, args) = tr.self_ty().peel_refs().kind() {
+            let concrete: Vec<String> = args.types().filter(|x| !matches!(x.kind(), ty::Param(_))).map(|x| self.type_tag(x)).collect();
+            if !concrete.is_empty() { s.push('_'); s.push_str(&concrete.join("_")); }
+        }
         for a in tr.args.iter().skip(1) {
-            if let Some(t) = a.as_type() { if t != tr.self_ty() || n == "From" { s.push('_'); s.push_str(&self.head_name(t).to_lowercase()); } }
+            if let Some(t) = a.as_type() { if t != tr.self_ty() || n == "From" { s.push('_'); s.push_str(&self.type_tag(t)); } }
         }
         s
     }
@@ -247,7 +302,13 @@ impl<'tcx> Cx<'tcx> {
     }
 
     pub fn is_copy(&self, t: Ty<'tcx>, env: ty::TypingEnv<'tcx>) -> bool {
-        if matches!(self.kind(t), crate::types::K::Rc | crate::types::K::Weak) { return true; }
+        match self.kind(t) {
+            crate::types::K::Rc | crate::types::K::Weak | crate::types::K::Atomic => return true,
+            crate::types::K::Cell | crate::types::K::Lock => {
+                if let ty::Adt(_, a) = t.kind() { if let Some(u) = a.types().next() { return self.is_copy(u, env); } }
+            }
+            _ => {}
+        }
         self.rust_copy(t, env) && !self.textual(t, 0)
     }
 

@@ -82,9 +82,8 @@ Pass `STUB=1` to `./rs2blood check` to automatically replace load-stage failing 
 This is an early, actively developed transpiler — please expect sharp edges on arbitrary crates:
 
 - **Not drop-in 100% automatic on arbitrary crates:** Because `rs2blood` emits 100% of a crate (rather than skipping unsupported functions), external crates typically hit `[load]` or `[check]` errors out of the box and require iterative translator fixes or hand overrides.
-- **Overloaded trait impl name collisions:** Multiple impls of the same trait on one type (e.g., `From<&[u8]>` vs `From<&[u16]>`, `IntoIterator` on `T` vs `&T`, generic `Libm<f32>` vs `Libm<f64>`) can currently emit duplicate Blood method names.
-- **Const generics:** Certain higher-ranked / unnormalized const-generic bounds can panic the driver (`!BoundConst` in `ParamEnv`, e.g., on `itertools`).
-- **`unsafe`, raw pointers, `MaybeUninit`, `u128`/`i128`:** Raw pointer arithmetic, `MaybeUninit`, `ptr::read_volatile`, and 128-bit integer literals emit `rt.todo` stubs or fail load checks.
+- **Overloaded trait impl edge cases:** Most overloaded trait impls (`From<&[u8]>` vs `From<&[u16]>`, `IntoIterator` on `T` vs `&T`, `Libm<f32>` vs `Libm<f64>`, `Display`/`LowerHex`) are disambiguated, though some exotic cases (e.g., `u128`/`u64` both mapping to `u64`, or identical Blood-erased types) can still collide.
+- **`unsafe`, raw pointers, `MaybeUninit`, `u128`/`i128`:** Raw pointer arithmetic, `MaybeUninit`, `ptr::read_volatile`, and >64-bit integer literals emit `rt.todo` stubs.
 - **Complex borrows & trait features:** Returning references to struct fields, `Rc<T>` → `Rc<dyn Trait>` coercion, `dyn Any` downcasting, trait methods with their own type parameters called through a trait, associated types in impls, and `serde` derives remain incomplete and emit `rt.todo` gaps.
 - **External crate APIs:** Calls into third-party Rust crates without a Blood runtime shim emit `rt.todo("std: ...")` and are tallied in `wants.tsv`.
 - **No automatic equivalence proof:** Passing `blood check` verifies type/borrow safety, not behavioral equivalence. Always run differential tests against the original Rust implementation (especially around integer overflow, floating-point edge cases, and drop/cleanup semantics).

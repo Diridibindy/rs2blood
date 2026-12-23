@@ -102,8 +102,13 @@ impl<'tcx> Cx<'tcx> {
             return None;
         }
         let t = tcx.erase_and_anonymize_regions(t);
-        if t.has_escaping_bound_vars() || t.has_param() && !matches!(t.kind(), ty::Adt(..) | ty::Alias(..)) { return None; }
-        let env = ty::TypingEnv::fully_monomorphized();
+        if t.has_escaping_bound_vars() || t.has_non_region_infer() || t.walk().any(|a| matches!(a.kind(), ty::GenericArgKind::Const(c) if c.has_param() || c.has_escaping_bound_vars())) { return None; }
+        if t.has_param() && !matches!(t.kind(), ty::Adt(..) | ty::Alias(..)) { return None; }
+        let env = if t.has_param() {
+            ty::TypingEnv::non_body_analysis(tcx, self.owner.get()?)
+        } else {
+            ty::TypingEnv::fully_monomorphized()
+        };
         if let ty::Adt(a, _) = t.kind() { if self.ours(a.did()) { return None; } }
         match t.kind() {
             ty::Adt(a, _) => if !tcx.all_impls(it).any(|i| matches!(tcx.impl_trait_ref(i).skip_binder().self_ty().kind(), ty::Adt(b, _) if a == b)) { return None; },
@@ -111,7 +116,7 @@ impl<'tcx> Cx<'tcx> {
         }
         let item = tcx.associated_items(it).in_definition_order().next()?.def_id;
         let p = Ty::new_projection(tcx, ty::IsRigid::No, item, [t]);
-        let n = tcx.try_normalize_erasing_regions(env, ty::Unnormalized::new_wip(p)).ok()?;
+        let n = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tcx.try_normalize_erasing_regions(env, ty::Unnormalized::new_wip(p)).ok())).ok()??;
         (!matches!(n.kind(), ty::Alias(..))).then_some(n)
     }
 
@@ -149,19 +154,23 @@ impl<'tcx> Cx<'tcx> {
     pub fn conv_bound(&self, t: Ty<'tcx>, owner: DefId) -> Option<(&'static str, Ty<'tcx>)> {
         if !matches!(t.kind(), ty::Param(_)) { return None; }
         let tcx = self.tcx;
+        let cyclic = |c: Ty<'tcx>| c == t || c.walk().any(|a| a.as_type() == Some(t));
         for c in self.clauses(owner) {
             if let ty::ClauseKind::Trait(p) = c.kind().skip_binder() {
                 if p.self_ty() != t { continue; }
-                match tcx.item_name(p.def_id()).as_str() {
-                    "AsRef" | "Borrow" => return Some(("", p.trait_ref.args.types().nth(1).unwrap())),
-                    "Into" => return Some(("move", p.trait_ref.args.types().nth(1).unwrap())),
-                    _ => {}
+                let mode = match tcx.item_name(p.def_id()).as_str() {
+                    "AsRef" | "Borrow" => "",
+                    "Into" => "move",
+                    _ => continue,
+                };
+                if let Some(target) = p.trait_ref.args.types().nth(1) {
+                    if !cyclic(target) { return Some((mode, target)); }
                 }
             }
             if let ty::ClauseKind::Projection(p) = c.kind().skip_binder() {
                 if p.self_ty() == t && tcx.opt_item_name(p.def_id()).is_some_and(|n| n.as_str() == "Item") {
                     let i = p.term.as_type()?;
-                    return Some(("iter", i));
+                    if !cyclic(i) { return Some(("iter", i)); }
                 }
             }
         }
@@ -173,7 +182,7 @@ impl<'tcx> Cx<'tcx> {
         if let ty::Adt(a, args) = ret.kind() {
             if self.kind(ret) == K::Res && a.is_enum() {
                 let (t, e) = (args.types().nth(0).unwrap(), args.types().nth(1).unwrap());
-                if let ty::Adt(ea, _) = e.kind() { if self.ours(ea.did()) || self.kind(e) == K::IoError { return Some((t, e)); } }
+                if let ty::Adt(ea, ea_args) = e.kind() { if ea_args.types().next().is_none() && (self.ours(ea.did()) || self.kind(e) == K::IoError) { return Some((t, e)); } }
             }
         }
         None
@@ -190,6 +199,16 @@ impl<'tcx> Cx<'tcx> {
 
     /// The general spelling: fields, locals, type arguments, results.
     pub fn ty(&self, t: Ty<'tcx>, env: ty::TypingEnv<'tcx>) -> String {
+        struct DepthGuard<'a>(&'a std::cell::Cell<u8>, u8);
+        impl Drop for DepthGuard<'_> { fn drop(&mut self) { self.0.set(self.1); } }
+        let d = self.ty_depth.get();
+        if d > 16 { return "rt.Opaque".into(); }
+        self.ty_depth.set(d + 1);
+        let _g = DepthGuard(&self.ty_depth, d);
+        self.ty_inner(t, env)
+    }
+
+    fn ty_inner(&self, t: Ty<'tcx>, env: ty::TypingEnv<'tcx>) -> String {
         let t = self.norm(t, env);
         let a = |i: usize| match t.kind() { ty::Adt(_, args) => self.elem(args.types().nth(i).unwrap(), env), _ => unreachable!() };
         let o = |i: usize| match t.kind() { ty::Adt(_, args) => self.ty(args.types().nth(i).unwrap(), env), _ => unreachable!() };
@@ -359,7 +378,8 @@ impl<'tcx> Cx<'tcx> {
                     if self.ours(b.def_id()) {
                         for c in self.clauses(b.def_id()) { if let ty::ClauseKind::Trait(x) = c.kind().skip_binder() { if x.self_ty().is_param(0) { let s = match tcx.item_name(x.def_id()).as_str() { "Copy" => "std.Copy", "Clone" => "std.Clone", _ => continue }; if !bs.contains(&s.to_string()) { bs.push(s.into()); } } } }
                     }
-                    if !bs.contains(&s) { bs.push(s); }
+                    let base = s.split('<').next().unwrap();
+                    if !bs.iter().any(|x| x.split('<').next().unwrap() == base) { bs.push(s); }
                 }
             }
             let ty::Param(pp) = t.kind() else { continue };

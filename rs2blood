@@ -169,6 +169,17 @@ PY
         if [[ ${#pkg_list[@]} -eq 1 ]] && [[ "${pkg_list[0]}" != *"*"* ]]; then
             "$TC/bin/cargo" rustc --lib --manifest-path "$manifest" --profile check "${extra[@]}" -- "$marker"
         else
+            # Clear cached check artifacts for selected workspace crates so Cargo re-invokes
+            # rs2blood without recompiling external dependencies.
+            for pat in "${pkg_list[@]}"; do
+                norm_dash="${pat//_/-}"
+                norm_under="${pat//-/_}"
+                rm -rf "$target_dir"/debug/.fingerprint/${norm_dash}-* \
+                       "$target_dir"/debug/.fingerprint/${norm_under}-* \
+                       "$target_dir"/debug/build/${norm_dash} \
+                       "$target_dir"/debug/build/${norm_under} \
+                       "$target_dir"/debug/deps/lib${norm_under}-* 2>/dev/null || true
+            done
             "$TC/bin/cargo" check --lib --manifest-path "$manifest" "${extra[@]}"
         fi
         echo "Wrote Blood workspace to $out_dir"
