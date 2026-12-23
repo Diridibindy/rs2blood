@@ -1031,6 +1031,6 @@ pub fn rs.hash_mix(h: u64, x: u64) -> u64 {
 
 pub fn rs.text_hash(s: str) -> u64 {
     let h = 14695981039346656037u64
-    for b in s.bytes() { h = (h ^ b.to_u64()).wrapping_mul(1099511628211u64) }
+    for i in 0..s.len() { h = (h ^ s.byte(i).to_u64()).wrapping_mul(1099511628211u64) }
     h
 }

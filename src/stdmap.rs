@@ -90,7 +90,7 @@ pub fn call<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>, d: DefId, k: &str, recv: Opt
     // `Trait::method(x, ..)` reads like `x.method(..)`.
     let (recv, args) = if recv.is_none() && !args.is_empty() && (tcx.trait_of_assoc(d).is_some() && tcx.associated_item(d).is_method() || tcx.inherent_impl_of_assoc(d).is_some() && tcx.associated_item(d).is_method()) { (Some(&args[0]), &args[1..]) } else { (recv, args) };
     if c128(&inputs, f.ety(e)) && ["wrapping_", "overflowing_", "saturating_", "checked_", "carrying_", "widening_", "leading_", "count_zeros", "swap_bytes", "reverse_bits", "rotate_", "_bytes", "isqrt"].iter().any(|m| k.contains(m)) { return f.todo(&format!("128-bit {}", k.rsplit("::").next().unwrap()), e); }
-    if crate::slot::opt_mut(f, e) && !f.cx.ours(d) && crate::slot::slot_probe(f, e) {
+    if crate::slot::opt_mut(f, e) && !f.cx.ours(d) && !k.ends_with("::downcast_mut") && crate::slot::slot_probe(f, e) {
         // `v.get_mut(i)` handed on as `Option<&mut T>`.
         if let Some(sl) = crate::slot::slot(f, e) {
             let u = payload(f.ety(e), 0);

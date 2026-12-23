@@ -448,7 +448,7 @@ impl<'tcx> Cx<'tcx> {
     }
 
     pub fn textual(&self, t: Ty<'tcx>, depth: usize) -> bool {
-        if self.kind(t) == crate::types::K::Args { return true; }
+        if self.kind(t) == crate::types::K::Args || matches!(t.kind(), ty::FnPtr(..)) { return true; }
         let held = |t: Ty<'tcx>| matches!(t.kind(), ty::Ref(_, u, m) if !m.is_mut() && matches!(self.kind(u), crate::types::K::Str | crate::types::K::Slice)) || self.textual(t, depth + 1);
         if depth > 6 { return false; }
         match t.kind() {

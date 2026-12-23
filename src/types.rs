@@ -101,6 +101,12 @@ impl<'tcx> Cx<'tcx> {
     /// Function values cannot be kept, so a function type that a value has (`fn(..)`, or `dyn Fn` in a box or `Rc`)
     /// is an enum over the functions that become one: its name and the function type.
     pub fn stored_fn(&self, t: Ty<'tcx>, env: ty::TypingEnv<'tcx>) -> Option<(String, String)> {
+        struct DepthGuard<'a>(&'a std::cell::Cell<u8>, u8);
+        impl Drop for DepthGuard<'_> { fn drop(&mut self) { self.0.set(self.1); } }
+        let d = self.ty_depth.get();
+        if d > 12 { return None; }
+        self.ty_depth.set(d + 1);
+        let _g = DepthGuard(&self.ty_depth, d);
         match t.kind() { ty::FnPtr(..) => {} ty::Dynamic(p, _) if p.principal_def_id().is_some_and(|d| !self.ours(d)) && !is_writer(self, t) => {} _ => return None }
         if t.has_param() { return None; }
         let s = self.abs(|| self.fn_text(t, env))?;

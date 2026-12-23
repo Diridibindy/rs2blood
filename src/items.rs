@@ -99,7 +99,7 @@ pub fn needs(cx: &Cx<'_>, known_cx: &HashSet<String>, known_io: &HashSet<String>
                     else if let Some(dd) = self.cx.deref_impl(xt) { self.hit(dd); }
                 }
                 // A stored function is called with everything it may need.
-                ExprKind::Call(g, _) if self.cx.callee(self.tr, e).is_none() && self.tr.expr_ty_opt(g).is_some_and(|t| self.cx.callable(t).is_some()) => { self.c = true; self.io = true; }
+                ExprKind::Call(g, _) if self.cx.callee(self.tr, e).is_none() && self.tr.expr_ty_opt(g).is_some_and(|t| { let u = t.peel_refs(); self.cx.callable(u).is_some() || matches!(u.kind(), ty::Dynamic(..)) }) => { self.c = true; self.io = true; }
                 ExprKind::Call(_, args) | ExprKind::MethodCall(_, _, args, _) => if let Some(d) = self.cx.callee(self.tr, e) {
                     if !self.cx.ours(d) {
                         let k = self.cx.short(d);
