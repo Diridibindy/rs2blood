@@ -155,7 +155,7 @@ pub fn place_v<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>) -> Option<V> {
         }
         "Entry::or_insert" | "Entry::or_insert_with" | "Entry::or_default" => {
             let (m, mr, margs) = method(f, r)?;
-            let mk = f.k(f.ety(mr));
+            let mk = f.k(f.aty(mr));
             if !m.ends_with("::entry") || !matches!(mk, K::Map | K::BMap) { return None; }
             let v = base(f, mr);
             let k = f.val(&margs[0], true);

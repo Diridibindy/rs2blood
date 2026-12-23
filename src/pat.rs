@@ -546,6 +546,15 @@ pub fn match_text<'tcx>(f: &mut Fx<'_, 'tcx>, s: E<'tcx>, arms: &'tcx [hir::Arm<
             if a.guard.is_none() && v.place {
                 if let Some((p, b)) = checkout(f, &v.s, t, a.pat, dst, |f| f.tail(a.body, dst)) { out.push(format!("{p} => {{\n{b}\n}}")); continue; }
             }
+            if v.place && a.pat.span.lo().0 > 0 {
+                let (n, o) = (f.lines.len(), f.opens.len());
+                let mut list = vec![];
+                for a in arms { match a.pat.kind { PatKind::Or(ps) => for p in ps { list.push((p, a)); }, _ => list.push((a.pat, a)) } }
+                let mut r = None;
+                let b = f.body(|f| { r = lend_chain(f, &v, t, &list, dst); });
+                if r.is_some() { return format!("{{\n{b}\n}}"); }
+                f.lines.truncate(n); f.opens.truncate(o);
+            }
             let r = f.cx.gap("write through a nested or guarded payload", a.pat.span);
             let p = pat(f, a.pat, &mut extra);
             out.push(format!("{p} => {{\nrt.todo({})\n}}", crate::lit::str_lit(&r)));
@@ -577,6 +586,26 @@ pub fn match_text<'tcx>(f: &mut Fx<'_, 'tcx>, s: E<'tcx>, arms: &'tcx [hir::Arm<
     }
     if guarded && !wild { out.push("_ => rt.panic(\"unreachable\")".into()); }
     format!("match {} {{\n{}\n}}", if mv { format!("move {}", v.s) } else { v.at(1) }, out.join("\n"))
+}
+
+/// Emits a match that writes through nested payloads as one `if` per pattern, each lending what it needs.
+fn lend_chain<'tcx>(f: &mut Fx<'_, 'tcx>, v: &V, t: Ty<'tcx>, list: &[(P<'tcx>, &'tcx hir::Arm<'tcx>)], dst: Dst) -> Option<()> {
+    let Some(&(p, a)) = list.first() else { f.emit("rt.panic(\"unreachable\")"); return Some(()) };
+    let n = f.opens.len();
+    let mut c = if mutating(f, p) { f.payload(p, v, t)? } else { conds(f, p, v) };
+    // The body names the bindings of the first alternative.
+    let (mut b0, mut b1) = (vec![], vec![]);
+    bindings(a.pat, &mut b0);
+    bindings(p, &mut b1);
+    for (id, q) in &b0 { if let PatKind::Binding(_, _, name, _) = q.kind { for (j, r) in &b1 { if let PatKind::Binding(_, _, m, _) = r.kind { if m.name == name.name && j != id { if let Some(l) = f.locals.get(j).map(|l| crate::fx::Local { v: l.v.clone(), iter: l.iter }) { f.locals.insert(*id, l); } } } } } }
+    if let Some(g) = a.guard { let g = f.nested(|f| V::bin(f.cond(g), 3)); c.push(g.at(3)); }
+    if c.is_empty() { f.tail(a.body, dst); return Some(()); }
+    let b = f.body(|f| f.tail(a.body, dst));
+    let mut r = None;
+    let e = f.body(|f| { f.undo(n); r = lend_chain(f, v, t, &list[1..], dst); });
+    r?;
+    f.emit(format!("if {} {{\n{b}\n}} else {{\n{e}\n}}", c.join(" && ")));
+    Some(())
 }
 
 /// `match` as an `if` chain, for scrutinees Blood cannot match on directly.

@@ -87,7 +87,9 @@ impl Callbacks for Tr {
         }
         let ambig_adts: HashSet<String> = adt_counts.into_iter().filter(|(_, c)| *c > 1).map(|(n, _)| n).collect();
         let held = std::fs::read_dir(dir.parent().unwrap()).into_iter().flatten().flatten().flat_map(|e| std::fs::read_to_string(e.path().join("arenas.tsv")).unwrap_or_default().lines().filter_map(|l| Some(l.split_once('\t')?.1.to_string())).collect::<Vec<_>>()).collect();
-        let cx = cx::Cx { held, lift, alias, lifted: RefCell::new(BTreeMap::new()), by_h: Cell::new(false), tcx, owns, gaps: RefCell::new(vec![]), wants: RefCell::new(BTreeMap::new()), rt, modes, cur_ns: RefCell::new(String::new()), cur_fn: RefCell::new(String::new()), needs_cx: RefCell::new(HashSet::new()), needs_io: RefCell::new(HashSet::new()), io_used: Cell::new(false), owner: Cell::new(None), statics: RefCell::new(vec![]), adopted, hand, facts: RefCell::new(facts), arenas: RefCell::new(BTreeMap::new()), dyns: RefCell::new(Default::default()), fns: Cell::new(0), stubbed: Cell::new(0), tests: false, todo_n: Cell::new(0), lent_mut: RefCell::new(HashMap::new()), known_mut, holes: RefCell::new(holes), lacks: RefCell::new(Default::default()), workspace_crates, ty_depth: Cell::new(0), ambig_adts, mono_queue: RefCell::new(vec![]), mono_done: RefCell::new(HashSet::new()) };
+        let mut their_defaults = HashMap::new();
+        for e in std::fs::read_dir(&self.out).into_iter().flatten().flatten() { if e.path() != dir { for l in lines(&e.path().join("defaults.tsv")) { if l.len() > 1 { their_defaults.insert(l[0].clone(), l[1].replace("\u{1}", "\n")); } } } }
+        let cx = cx::Cx { defaults: RefCell::new(vec![]), their_defaults, held, lift, alias, lifted: RefCell::new(BTreeMap::new()), by_h: Cell::new(false), tcx, owns, gaps: RefCell::new(vec![]), wants: RefCell::new(BTreeMap::new()), rt, modes, cur_ns: RefCell::new(String::new()), cur_fn: RefCell::new(String::new()), needs_cx: RefCell::new(HashSet::new()), needs_io: RefCell::new(HashSet::new()), io_used: Cell::new(false), owner: Cell::new(None), statics: RefCell::new(vec![]), adopted, hand, facts: RefCell::new(facts), arenas: RefCell::new(BTreeMap::new()), dyns: RefCell::new(Default::default()), fns: Cell::new(0), stubbed: Cell::new(0), tests: false, todo_n: Cell::new(0), lent_mut: RefCell::new(HashMap::new()), known_mut, holes: RefCell::new(holes), lacks: RefCell::new(Default::default()), workspace_crates, ty_depth: Cell::new(0), ambig_adts, mono_queue: RefCell::new(vec![]), mono_done: RefCell::new(HashSet::new()) };
         let (mut kc, mut ki) = (HashSet::new(), HashSet::new());
         for e in std::fs::read_dir(&self.out).into_iter().flatten().flatten() {
             if e.path() == dir { continue; }
@@ -104,7 +106,7 @@ impl Callbacks for Tr {
             let i: Vec<String> = fs.iter().map(|f| format!("{}: {}", f.0, f.2)).collect();
             o.files.entry(ns).or_default().push(format!("struct Globals {{\n{},\n}}\n\nfn Globals.new() -> Globals needs {{ std.sys.Host }} {{\nGlobals {{\n{},\n}}\n}}", d.join(",\n"), i.join(",\n")));
         }
-        for (ns, fs) in cx.lifted.borrow().iter() { o.files.entry(ns.clone()).or_default().push(call::lifted_text(fs, &cx.lift[0].1)); }
+        for ((ns, li), fs) in cx.lifted.borrow().iter() { o.files.entry(ns.clone()).or_default().push(call::lifted_text(fs, &cx.lift[*li].1, *li)); }
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         for (ns, items) in &o.files {
@@ -121,6 +123,7 @@ impl Callbacks for Tr {
         let mut g = String::new();
         for x in cx.gaps.borrow().iter() { let _ = writeln!(g, "{}\t{}\t{}", x.cat, x.func, x.loc); }
         std::fs::write(dir.join("gaps.tsv"), &g).unwrap();
+        std::fs::write(dir.join("defaults.tsv"), cx.defaults.borrow().iter().map(|(a, b)| format!("{a}\t{}\n", b.replace('\t', " ").replace('\n', "\u{1}"))).collect::<String>()).unwrap();
         let own = format!("{name}.");
         let hs: Vec<String> = cx.holes.borrow().iter().filter(|h| !had.contains(*h) || h.starts_with(&own) || old_holes.contains(*h)).map(|h| format!("{h}\n")).collect();
         std::fs::write(dir.join("holes.tsv"), hs.concat()).unwrap();

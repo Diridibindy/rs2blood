@@ -104,6 +104,7 @@ fn show<'tcx>(f: &mut Fx<'_, 'tcx>, v: &V, t: Ty<'tcx>, debug: bool, e: E<'tcx>)
         _ if f.k(t) == K::Guard || f.k(t) == K::Cell => { let ty::Adt(_, a) = t.kind() else { return (v.s.clone(), true) }; let u = a.types().last().unwrap(); show(f, v, u, debug, e) }
         ty::Param(_) => (format!("std.text.show({})", v.s), false),
         _ if debug && f.k(t) != K::Other => (format!("std.text.show({})", v.s), false),
+        ty::Tuple(_) if debug => (format!("std.text.show({})", v.s), false),
         _ if f.k(t) == K::AnyError => (format!("rs.any_{}({})", if debug { "debug" } else { "text" }, v.s), false),
         _ => { let x = f.cx.gap(format!("format a {t}"), e.span); (str_lit(&format!("<{x}>")), false) }
     }

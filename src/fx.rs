@@ -49,6 +49,10 @@ pub enum Ret<'tcx> { Fails(Ty<'tcx>), Plain, Fmt, Closure, Me, /* a pasted closu
 pub enum Dst { Unit, Ret, Val }
 
 pub struct Fx<'a, 'tcx> {
+    /// The next closure is shared, so its type may be lifted.
+    pub lift_shared: bool,
+    /// A payload that is about to be lent: its stand-in, the loan, and the trait type the loan has to have.
+    pub lent_mark: Option<(String, String, Option<Option<(String, String)>>)>,
     pub cx: &'a Cx<'tcx>,
     pub tr: &'tcx TypeckResults<'tcx>,
     pub env: ty::TypingEnv<'tcx>,
@@ -99,7 +103,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         let tcx = cx.tcx;
         let env = ty::TypingEnv::non_body_analysis(tcx, owner.to_def_id());
         let mode = cx.modes.get(&*cx.cur_fn.borrow()).cloned().unwrap_or_default();
-        Fx { cx, tr: tcx.typeck(owner), env, owner: owner.to_def_id(), lines: vec![], locals: HashMap::new(), loops: vec![], ret: Ret::Plain, ret_ty: tcx.types.unit, tmp: 0, mutated: HashSet::new(), restores: vec![], mode, inlined: 0, then_pre: vec![], closures: HashMap::new(), next_label: None, hint: None, unused: false, raw_iter: false, no_let: false, own_ret: false, kept: false, recv_over: None, opens: vec![], lent: false, choice: None, half_of: None, half: None, subst: None }
+        Fx { lift_shared: false, lent_mark: None, cx, tr: tcx.typeck(owner), env, owner: owner.to_def_id(), lines: vec![], locals: HashMap::new(), loops: vec![], ret: Ret::Plain, ret_ty: tcx.types.unit, tmp: 0, mutated: HashSet::new(), restores: vec![], mode, inlined: 0, then_pre: vec![], closures: HashMap::new(), next_label: None, hint: None, unused: false, raw_iter: false, no_let: false, own_ret: false, kept: false, recv_over: None, opens: vec![], lent: false, choice: None, half_of: None, half: None, subst: None }
     }
 
     pub fn new_mono(cx: &'a Cx<'tcx>, owner: LocalDefId, subst: ty::GenericArgs<'tcx>) -> Self {

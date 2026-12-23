@@ -595,7 +595,16 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
             match a.kind {
                 ty::AssocKind::Fn { .. } if crate::expr::is_any(self.cx, a.def_id) => {}
                 ty::AssocKind::Fn { .. } => {
-                    if a.defaultness(tcx).has_value() { if poly(self.cx, a.def_id) { if !own_generics(self.cx, a.def_id).is_empty() { self.cx.gap("default trait method with type parameters", tcx.def_span(a.def_id)); } continue; } if let Some(l) = a.def_id.as_local() { out.push(self.func(l, Some(&n), true)); continue; } }
+                    if a.defaultness(tcx).has_value() { if poly(self.cx, a.def_id) { if !own_generics(self.cx, a.def_id).is_empty() { self.cx.gap("default trait method with type parameters", tcx.def_span(a.def_id)); } else if let Some(l) = a.def_id.as_local() {
+                        let me = self.cx.tcx.mk_args_trait(self.cx.tcx.types.self_param, []);
+                        if tcx.generics_of(d).own_params.len() == 1 {
+                            let cx = self.cx;
+                            let was = cx.gaps.borrow().len();
+                            let r = catch_unwind(AssertUnwindSafe(|| cx.abs(|| self.mono_item(l, me, &format!("SELF__.{}", crate::cx::cap_ident(&format!("{}{}", kw(a.name().as_str()), cx.poly_suffix(a.def_id))))))));
+                            cx.gaps.borrow_mut().truncate(was);
+                            if let Ok(s) = r { let (ns, tn) = cx.name(d); cx.defaults.borrow_mut().push((format!("{ns}.{tn}.{}", a.name()), s)); }
+                        }
+                    } continue; } if let Some(l) = a.def_id.as_local() { out.push(self.func(l, Some(&n), true)); continue; } }
                     if poly(self.cx, a.def_id) { continue; }
                     self.cx.owner.set(Some(a.def_id));
                     let sig = self.cx.sig(a.def_id);
@@ -733,6 +742,12 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
                         match a.def_id.as_local() {
                             Some(l) => self.cx.mono_queue.borrow_mut().push((l, args, format!("{sns}|{sn}.{n}"))),
                             None if self.cx.adopted.contains_key(&self.cx.raw_name(tr.def_id).0) => {}
+                            None if self.cx.their_defaults.contains_key(&{ let (a1, a2) = self.cx.name(tr.def_id); format!("{a1}.{a2}.{}", a.name()) }) => {
+                                let (a1, a2) = self.cx.name(tr.def_id);
+                                let s = self.cx.their_defaults[&format!("{a1}.{a2}.{}", a.name())].clone();
+                                let s = whole_word(&s.replace("SELF__", &sn), "Self", &sn);
+                                self.push(&sns, s);
+                            }
                             None => { self.cx.gap("default method of another crate's trait", tcx.def_span(d)); }
                         }
                     }
@@ -922,3 +937,16 @@ pub fn mutated<'tcx>(f: &Fx<'_, 'tcx>, body: &'tcx hir::Body<'tcx>) -> HashSet<h
 }
 
 pub fn crate_name(cx: &Cx<'_>) -> String { cx.crate_ns(LOCAL_CRATE) }
+
+/// `s` with every whole word `w` replaced.
+fn whole_word(s: &str, w: &str, by: &str) -> String {
+    let mut o = String::new();
+    let mut last = ' ';
+    let mut i = 0;
+    while i < s.len() {
+        let c = s[i..].chars().next().unwrap();
+        if s[i..].starts_with(w) && !(last.is_alphanumeric() || last == '_') && !s[i + w.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_') { o.push_str(by); i += w.len(); last = '_'; continue; }
+        o.push(c); last = c; i += c.len_utf8();
+    }
+    o
+}

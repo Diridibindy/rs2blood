@@ -306,7 +306,11 @@ fn lift<'tcx>(f: &mut Fx<'_, 'tcx>, c: &'tcx hir::Closure<'tcx>) -> Option<Strin
     let ns = f.cx.cur_ns.borrow().clone();
     let full = |s: &str| f.cx.abs(|| s.to_string());
     let _ = full;
-    let to = f.cx.lift.iter().find(|(_, t)| *t == sig)?.0.clone();
+    let li = f.cx.lift.iter().position(|(_, t)| *t == sig)?;
+    // Only the first type is a closure wherever it stands; others when they are shared.
+    if li > 0 && !std::mem::take(&mut f.lift_shared) { return None; }
+    let to = f.cx.lift[li].0.clone();
+    let (ek, fk) = if li == 0 { ("Fn".to_string(), "f".to_string()) } else { (format!("Fn{li}"), format!("f{li}_")) };
     // Captures, also those of closures that get pasted into this one.
     let mut ids: Vec<HirId> = vec![];
     let mut todo = vec![c.def_id];
@@ -347,31 +351,32 @@ fn lift<'tcx>(f: &mut Fx<'_, 'tcx>, c: &'tcx hir::Closure<'tcx>) -> Option<Strin
     f.opens = opens;
     for (id, l) in was { f.locals.insert(id, l); }
     let mut all = f.cx.lifted.borrow_mut();
-    let v = all.entry(ns.clone()).or_default();
+    let v = all.entry((ns.clone(), li)).or_default();
     let leaf: String = f.cx.cur_fn.borrow().strip_prefix(&format!("{ns}.")).unwrap_or("").chars().map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect();
     let name = format!("F{}", v.len() + 1);
-    let mut text = format!("fn f{}_{leaf}(mut cx: rs.Cx, {}", v.len() + 1, ps.join(", "));
+    let mut text = format!("fn {fk}{}_{leaf}(mut cx: rs.Cx{}{}", v.len() + 1, if ps.is_empty() { "" } else { ", " }, ps.join(", "));
     for (n, t) in &caps { text.push_str(&format!(", {n}: {t}")); }
     text.push_str(&format!(") -> {out} needs {{ std.sys.Host }} {{\n{b}\n}}"));
     v.push(Lifted { name: name.clone(), caps, text });
     // The module's variant in the shared enum is its path below the crate in camel case.
     let var: String = ns.split_once('.').map_or(ns.as_str(), |x| x.1).split(['.', '_']).map(|w| { let mut c = w.chars(); c.next().map(|a| a.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() }).collect();
-    Some(format!("{to}.{var}(Fn.{name}{})", if vals.is_empty() { String::new() } else { format!(" {{ {} }}", vals.join(", ")) }))
+    Some(format!("{to}.{var}({ek}.{name}{})", if vals.is_empty() { String::new() } else { format!(" {{ {} }}", vals.join(", ")) }))
 }
 
 /// `enum Fn` of one module, its dispatch and its functions.
-pub fn lifted_text(fs: &[Lifted], sig: &str) -> String {
-    let mut s = String::from("enum Fn {\n");
+pub fn lifted_text(fs: &[Lifted], sig: &str, li: usize) -> String {
+    let ek = if li == 0 { "Fn".to_string() } else { format!("Fn{li}") };
+    let mut s = format!("{}enum {ek} {{\n", if li == 0 { "" } else { "" });
     for l in fs { s.push_str(&l.name); if !l.caps.is_empty() { s.push_str(&format!(" {{ {} }}", l.caps.iter().map(|(n, t)| format!("{n}: {t}")).collect::<Vec<_>>().join(", "))); } s.push('\n'); }
     let (args, out) = sig.strip_prefix("fn(").and_then(|s| s.split_once(") -> ")).unwrap();
-    let ps: Vec<&str> = args.split(", ").collect();
+    let ps: Vec<&str> = args.split(", ").filter(|p| !p.is_empty()).collect();
     let head: Vec<String> = ps.iter().enumerate().map(|(i, p)| match p.strip_prefix("mut ") { Some(t) => format!("mut a{i}: {t}"), None => format!("a{i}: {p}") }).collect();
     let pass: Vec<String> = ps.iter().enumerate().map(|(i, p)| if p.starts_with("mut ") { format!("mut a{i}") } else { format!("a{i}") }).collect();
-    s.push_str(&format!("}}\n\nfn Fn.call(me: Fn, mut cx: rs.Cx, {}) -> {out} needs {{ std.sys.Host }} {{\nmatch me {{\n", head.join(", ")));
+    s.push_str(&format!("}}\n\nfn {ek}.call(me: {ek}, mut cx: rs.Cx{}{}) -> {out} needs {{ std.sys.Host }} {{\nmatch me {{\n", if head.is_empty() { "" } else { ", " }, head.join(", ")));
     for l in fs {
         let f = l.text[3..].split('(').next().unwrap();
         let ns: Vec<String> = l.caps.iter().map(|c| c.0.clone()).collect();
-        s.push_str(&format!(".{}{} => {f}(mut cx, {}{})\n", l.name, if ns.is_empty() { String::new() } else { format!(" {{ {} }}", ns.join(", ")) }, pass.join(", "), ns.iter().map(|n| format!(", {n}")).collect::<String>()));
+        s.push_str(&format!(".{}{} => {f}(mut cx{}{}{})\n", l.name, if ns.is_empty() { String::new() } else { format!(" {{ {} }}", ns.join(", ")) }, if pass.is_empty() { "" } else { ", " }, pass.join(", "), ns.iter().map(|n| format!(", {n}")).collect::<String>()));
     }
     s.push_str("}\n}");
     for l in fs { s.push_str("\n\n"); s.push_str(&l.text); }
@@ -397,7 +402,9 @@ pub fn closure_lit<'tcx>(f: &mut Fx<'_, 'tcx>, c: &'tcx hir::Closure<'tcx>) -> S
     }
     let saved = (std::mem::replace(&mut f.ret, crate::fx::Ret::Closure), std::mem::take(&mut f.restores), std::mem::take(&mut f.loops), std::mem::replace(&mut f.inlined, 0), f.ret_ty);
     f.ret_ty = f.ety(body.value);
-    let b = f.body(|f| { f.lines.append(&mut pre); f.tail(body.value, crate::fx::Dst::Ret) });
+    let put = matches!(f.ret_ty.kind(), ty::Ref(_, u, m) if m.is_mut() && u.is_numeric());
+    if put { ps.push("put_v".into()); }
+    let b = f.body(|f| { f.lines.append(&mut pre); if put { let l = f.lhs(body.value); f.emit(format!("{l} = put_v")); } else { f.tail(body.value, crate::fx::Dst::Ret) } });
     (f.ret, f.restores, f.loops, f.inlined, f.ret_ty) = saved;
     let b = if b.is_empty() { "()".into() } else { b };
     if b.contains('\n') { format!("{{ {} =>\n{b}\n}}", ps.join(", ")) } else { format!("{{ {} => {b} }}", ps.join(", ")) }

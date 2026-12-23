@@ -92,6 +92,11 @@ impl<'tcx> Cx<'tcx> {
     }
 
     /// `T` for a type that implements `Iterator<Item = T>` outside our crates.
+    /// `fn(&mut S) -> &mut f32`.
+    pub fn setter(&self, t: Ty<'tcx>) -> bool {
+        matches!(t.kind(), ty::FnPtr(s, _) if matches!(s.skip_binder().output().kind(), ty::Ref(_, u, m) if m.is_mut() && u.is_numeric()))
+    }
+
     pub fn iter_item(&self, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
         let tcx = self.tcx;
         let it = tcx.get_diagnostic_item(rustc_span::sym::Iterator)?;
@@ -116,6 +121,8 @@ impl<'tcx> Cx<'tcx> {
             _ => return None,
         }
         let item = tcx.associated_items(it).in_definition_order().next()?.def_id;
+        // An `impl Iterator` of another crate that the body kept opaque is known here.
+        let t = { use rustc_middle::ty::TypeFoldable; t.fold_with(&mut ty::BottomUpFolder { tcx, ty_op: |x: Ty<'tcx>| if let ty::Alias(_, a) = x.kind() { Ty::new_alias(tcx, ty::IsRigid::No, a) } else { x }, lt_op: |x| x, ct_op: |x| x }) };
         let p = Ty::new_projection(tcx, ty::IsRigid::No, item, [t]);
         let n = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tcx.try_normalize_erasing_regions(env, ty::Unnormalized::new_wip(p)).ok())).ok()??;
         (!matches!(n.kind(), ty::Alias(..))).then_some(n)
@@ -247,6 +254,8 @@ impl<'tcx> Cx<'tcx> {
             }
             ty::FnPtr(..) => {
                 let (i, o) = self.fn_bound(t, rustc_span::def_id::CRATE_DEF_ID.to_def_id()).unwrap();
+                // A function that answers one number's place writes to it instead.
+                if self.setter(t) { return format!("fn({}, {}) -> ()", self.closure_args(&i, env), self.ty(o.peel_refs(), env)); }
                 format!("fn({}) -> {}", self.closure_args(&i, env), self.ret(o, env))
             }
             ty::Dynamic(p, _) => match p.principal_def_id() {
@@ -259,6 +268,8 @@ impl<'tcx> Cx<'tcx> {
                     None => "rt.Opaque".into(),
                 },
             },
+            ty::Adt(d, _) if !self.ours(d.did()) && self.tcx.item_name(d.did()).as_str() == "DefaultHasher" => "u64".into(),
+            ty::Adt(d, _) if !self.ours(d.did()) && matches!(self.tcx.item_name(d.did()).as_str(), "BorrowError" | "BorrowMutError") => "()".into(),
             ty::Adt(d, args) => match self.kind(t) {
                 K::Str => "str".into(),
                 K::Vec => match t.kind() { ty::Adt(d, args) if self.tcx.item_name(d.did()).as_str() != "Vec" => { let ty::Slice(e) = args.types().nth(0).unwrap().kind() else { return "rt.Opaque".into() }; format!("Vec<{}>", self.ty(e, env)) } _ => format!("Vec<{}>", a(0)) },

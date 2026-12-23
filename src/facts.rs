@@ -158,6 +158,8 @@ impl<'tcx> Cx<'tcx> {
         let ns = std::mem::take(&mut *self.cur_ns.borrow_mut());
         let s = self.ty(u, env);
         *self.cur_ns.borrow_mut() = ns;
+        let s = self.lift.iter().skip(1).find(|l| l.1 == s).map_or(s, |l| l.0.clone());
+        let named = self.lift.iter().skip(1).any(|l| l.0 == s);
         let mut n = String::from("rc_");
         // Crates named by a `prefix*` pattern leave the prefix out.
         let s2 = self.workspace_crates.iter().filter_map(|p| p.strip_suffix('*')).find_map(|p| s.strip_prefix(p)).unwrap_or(&s);
@@ -165,7 +167,7 @@ impl<'tcx> Cx<'tcx> {
         let n = crate::cx::cap_ident(n.trim_end_matches('_'));
         // Closures and type parameters have no arena of their own.
         let open = u.walk().any(|a| a.as_type().is_some_and(|t| matches!(t.kind(), ty::Param(_) | ty::FnPtr(..)) || matches!(t.kind(), ty::Dynamic(p, _) if p.principal_def_id().is_none_or(|d| !self.ours(d)))));
-        let s = if open { "rt.Opaque".to_string() } else { s };
+        let s = if open && !named { "rt.Opaque".to_string() } else { s };
         self.arenas.borrow_mut().insert(n.clone(), s);
         n
     }

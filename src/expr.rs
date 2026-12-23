@@ -103,6 +103,7 @@ pub fn path_text(f: &Fx<'_, '_>, q: &QPath<'_>, id: HirId) -> String {
             match (a, b) {
                 ("f32" | "f64", "NAN" | "INFINITY" | "NEG_INFINITY" | "EPSILON" | "MAX" | "MIN" | "MIN_POSITIVE" | "PI" | "TAU" | "FRAC_PI_2" | "FRAC_PI_4" | "E" | "SQRT_2") => format!("rs.{}_{b}", a.to_uppercase()),
                 (_, "UNIX_EPOCH" | "ZERO") if !f.cx.raw_path(d).contains("glam") => "0i64".into(),
+                (_, "MAIN_SEPARATOR_STR") => "\"/\"".into(), (_, "MAIN_SEPARATOR") => "47u32".into(),
                 ("consts", "OS") => "rs.text(\"linux\")".into(), ("consts", "ARCH") => "rs.text(\"x86_64\")".into(), ("consts", "FAMILY") => "rs.text(\"unix\")".into(),
                 ("consts", _) => { let w = if f.cx.raw_path(d).contains("f64") { "F64" } else { "F32" }; format!("rs.{w}_{b}") }
                 ("u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" | "f32" | "f64", "MAX" | "MIN" | "BITS") => match b { "MAX" => format!("std.{a}.MAX"), "MIN" if a.starts_with('u') => format!("0{a}"), "MIN" => format!("std.{a}.MIN"), _ => format!("{}u32", a[1..].to_string()) },
@@ -179,17 +180,29 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         if v.view && self.ty(t).starts_with("fn(") || self.ty(t).starts_with("fn(") && v.s.chars().all(|c| c.is_alphanumeric() || c == '_') { return v.s; }
         if v.view || self.cx.rust_copy(t, self.env) { return crate::call::own(&v); }
         if self.cx.fn_bound(t, self.owner).is_some() { return v.s; }
+        // Out of a box: Blood moves no element out of a `Vec`, but it can empty one.
+        if let ExprKind::Unary(hir::UnOp::Deref, b) = Self::unblock(e).kind { if self.k(self.ety(b)) == K::Box { if let Some(l) = v.s.strip_suffix("[0]").filter(|l| l.chars().all(|c| c.is_alphanumeric() || c == '_')) { return format!("rs.back(move {l})"); } } }
         format!("move {}", v.s)
     }
 
     /// `e` for a field or element, which keep borrowed text as their own copy.
     pub fn stored(&mut self, e: E<'tcx>, typed: bool) -> String {
+        // `&mut closure` as `&mut dyn FnMut`: a one-item list of the function.
+        if let ExprKind::AddrOf(_, m, x) = Self::unblock(e).kind { if m.is_mut() { if let ExprKind::Path(ref q) = Self::unblock(x).kind { if let Res::Local(id) = self.tr.qpath_res(q, Self::unblock(x).hir_id) { if self.closures.contains_key(&id) {
+            let c = self.op(x, false);
+            let to = self.aty(e);
+            let ts = self.ty(to.peel_refs());
+            let n = self.t("lent");
+            self.emit(format!("let {n}: Vec<{ts}> = [{}]", c.s));
+            self.opened(n.clone(), "()".into());
+            return format!("{n}.slice_mut(0, 1)");
+        } } } } }
         let t = self.aty(e);
         if matches!(t.kind(), ty::Ref(_, _, m) if !m.is_mut()) && self.k(t) == K::Str { let v = self.ex(e, true); return crate::call::own_str(&v); }
         if let (ty::Ref(_, u, m), ExprKind::Path(_) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::MethodCall(..)) = (t.kind(), &crate::pat::strip(self, e).kind) { if !m.is_mut() && matches!(u.kind(), ty::Slice(_)) { let x = crate::pat::strip(self, e); let v = self.ex(x, true); return if is_blood_vec(self, x) { crate::call::own(&v) } else { format!("{}.to_vec()", v.post()) }; } }
         // `Some(text)` keeps its own text too.
         if self.cx.kind(t) == K::Opt { if let ExprKind::Call(c, [x]) = Self::unblock(e).kind { if matches!(c.kind, ExprKind::Path(QPath::Resolved(_, p)) if matches!(p.res, Res::Def(DefKind::Ctor(..), _))) && self.ety(c).is_fn() && self.aty(x).is_ref() && matches!(self.k(self.aty(x)), K::Str | K::Slice) { return format!(".Some({})", self.stored(x, typed)); } } }
-        if self.cx.kind(t) == K::Opt && self.ty(t) == "Option<view str>" { let v = self.ex(e, true); return if v.s == ".None" { v.s } else { format!("rs.opt_own({})", v.s) }; }
+        if self.cx.kind(t) == K::Opt && self.ty(t) == "Option<view str>" { let v = self.ex(e, true); return if v.s == ".None" || v.s.ends_with(".next()") { v.s } else { format!("rs.opt_own({})", v.s) }; }
         self.val(e, typed)
     }
 
@@ -222,6 +235,18 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
     fn rc_dyn(&mut self, e: E<'tcx>, _from: Ty<'tcx>, to: Ty<'tcx>) -> Option<V> {
         let ty::Adt(_, b) = to.kind() else { return None };
         let d = self.cx.shared_ty(b.types().nth(0).unwrap());
+        if matches!(d.kind(), ty::Dynamic(..)) && self.cx.dyn_trait(d).is_none() {
+            // A shared closure becomes a value of the enum its type is lifted to.
+            let ExprKind::Call(_, [x]) = Self::unblock(e).kind else { return None };
+            let ExprKind::Closure(c) = Self::unblock(x).kind else { return None };
+            let ts = self.cx.abs(|| self.ty(d));
+            if !self.cx.lift.iter().skip(1).any(|l| l.1 == ts) { return None; }
+            self.lift_shared = true;
+            let v = crate::call::closure_lit(self, c);
+            self.lift_shared = false;
+            let a = self.cx.arena(to, self.env);
+            return Some(V::atom(format!("cx.{a}.insert({v})")));
+        }
         self.cx.dyn_trait(d)?;
         if let ty::Adt(_, a) = _from.kind() { if matches!(self.cx.shared_ty(a.types().next()?).kind(), ty::Dynamic(..)) { return None; } }
         let ExprKind::Call(_, [x]) = Self::unblock(e).kind else { return Some(self.todo(format!("Rc<T> to Rc<dyn Trait>: {_from}"), e)) };
@@ -279,6 +304,13 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
             ExprKind::Unary(o, x) => self.unary(o, x, e, typed),
             ExprKind::Binary(o, a, b) => self.binary(o.node, a, b, e, typed),
             ExprKind::Assign(a, b, _) => {
+                if let ExprKind::Call(g, xs) = crate::pat::strip(self, a).kind { if self.cx.setter(self.ety(g)) {
+                    let n = self.val(b, true);
+                    let v = self.op(g, false);
+                    let mut ats: Vec<String> = xs.iter().map(|x| crate::call::arg(self, x, Some(self.ety(x)), None)).collect();
+                    ats.push(n);
+                    return V::bin(format!("{}({})", v.post(), ats.join(", ")), 0);
+                } }
                 let v = if matches!(crate::pat::strip(self, a).kind, ExprKind::Field(..) | ExprKind::Index(..)) { self.stored(b, true) } else { self.val(b, true) };
                 let l = self.lhs(a);
                 if l.starts_with("rt.todo") { return V::bin(format!("let _ = {v}\n{l}"), 0); }
@@ -370,7 +402,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         match self.tr.qpath_res(q, e.hir_id) {
             Res::Local(id) => match self.locals.get(&id) {
                 Some(l) => l.v.clone(),
-                None => if self.closures.contains_key(&id) { self.todo("closure variable as a value", e) } else { self.todo("unbound local", e) },
+                None => if let Some(c) = self.closures.get(&id).copied() { let u = tcx.upvars_mentioned(c.def_id).is_none_or(|u| u.is_empty()); if u { V::atom(crate::call::closure_lit(self, c)) } else { self.todo("closure variable as a value", e) } } else { self.todo("unbound local", e) },
             },
             Res::Def(DefKind::Ctor(CtorOf::Variant, CtorKind::Const), d) => {
                 let v = tcx.parent(d);
@@ -736,9 +768,22 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
             }
         }
         let sig = self.cx.fn_bound(self.ety(c).peel_refs(), self.owner);
-        let sig = sig.or_else(|| match self.ety(c).peel_refs().kind() { ty::Adt(_, a) if self.k(self.ety(c)) == K::Box => self.cx.fn_bound(a.types().nth(0).unwrap(), self.owner), _ => None });
+        let sig = sig.or_else(|| match self.ety(c).peel_refs().kind() { ty::Adt(_, a) if matches!(self.k(self.ety(c)), K::Box | K::Rc) => self.cx.fn_bound(a.types().nth(0).unwrap(), self.owner), _ => None });
         let v = self.ex(c, false);
         if v.s.starts_with("rt.todo") { return self.todo("call of stubbed callable", e); }
+        // Shared closures are enum values; native Lua functions are run by the VM.
+        let ct = self.ety(c).peel_refs();
+        if self.k(ct) == K::Rc { if let ty::Adt(_, a) = ct.kind() { if matches!(a.types().next().unwrap().kind(), ty::Dynamic(..)) {
+            let ats: Vec<String> = args.iter().enumerate().map(|(i, a)| crate::call::arg(self, a, sig.as_ref().and_then(|s| s.0.get(i).copied()), None)).collect();
+            let sep = if ats.is_empty() { "" } else { ", " };
+            let full = self.cx.abs(|| self.ty(ct));
+            let ar = self.cx.arena(ct, self.env);
+            let v = match v.s.strip_prefix(&format!("cx.{ar}.at(")).and_then(|s| s.strip_suffix(')')) { Some(h) => V::atom(h.to_string()), None => v };
+            if self.cx.alias.iter().any(|l| l.1 == full) { return V::atom(format!("{}.call(mut cx{sep}{})", v.post(), ats.join(", "))); }
+            let g = self.t("g");
+            self.emit(format!("let {g} = cx.{ar}.at({}).clone()", v.s));
+            return V::atom(format!("{g}.call(mut cx{sep}{})", ats.join(", ")));
+        } } }
         // Blood's closures live only as parameters.
         if v.s.contains(['[', '.']) || matches!(self.ety(c).peel_refs().kind(), ty::Dynamic(..)) && v.view { return self.todo("call of a stored closure", e); }
         let ats: Vec<String> = args.iter().enumerate().map(|(i, a)| crate::call::arg(self, a, sig.as_ref().and_then(|s| s.0.get(i).copied()), None)).collect();

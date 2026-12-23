@@ -72,6 +72,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
 
     /// The text that takes the value out of `p`, and whether `p` stays usable.
     pub fn taken(&mut self, p: &str, t: Ty<'tcx>, leave: bool) -> Option<String> {
+        let t = if self.cx.kind(t) == K::Guard { match t.kind() { ty::Adt(_, a) => a.types().next().unwrap_or(t), _ => t } } else { t };
         if self.copy(t) { return Some(p.to_string()); }
         let inside = matches!(self.ret, Ret::Closure);
         if !leave && !inside && !p.contains(['[', '(']) && !p.starts_with("cx.") { return Some(format!("move {p}")); }
@@ -82,6 +83,13 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
     /// Opens a loan of `p: t`; the answer names the one-item vector.
     pub fn lend(&mut self, p: &str, t: Ty<'tcx>, as_dyn: Option<Ty<'tcx>>, e: E<'tcx>) -> Option<String> {
         self.lent = true;
+        if self.lent_mark.as_ref().is_some_and(|m| m.0 == p) {
+            let d = as_dyn.map(|d| (self.ty(d), self.cx.dyn_variant(t, self.env)));
+            let m = self.lent_mark.as_mut().unwrap();
+            if m.2.is_some() { return None; }
+            m.2 = Some(d);
+            return Some(m.1.clone());
+        }
         let Some(x) = self.taken(p, t, false) else { let ts = self.ty(t); self.cx.gap(format!("reference to a place whose type has no empty value: {ts}"), e.span); return None; };
         let l = self.t("lent");
         let (ts, x, restore) = match as_dyn {

@@ -44,7 +44,7 @@ const SAME: &[&str] = &["str::as_str", "str::as_ref", "str::as_mut_str", "Path::
 
 fn canon(k: &str) -> String {
     let (a, b) = k.split_once("::").unwrap_or(("", k));
-    let a = match a { "String" | "Cow" | "OsStr" | "OsString" => "str", "PathBuf" => "Path", "IndexMap" => "HashMap", "IndexSet" => "HashSet", "ptr" if b == "swap" => "mem", a => a };
+    let a = match a { "String" | "Cow" | "OsStr" | "OsString" => "str", "PathBuf" => "Path", "IndexMap" => "HashMap", "IndexSet" => "HashSet", "ptr" if b == "swap" => "mem", "empty" if b == "empty" => "iter", "once" if b == "once" => "iter", a => a };
     let a = if a == "Path" && matches!(b, "len" | "is_empty") { "str" } else { a };
     format!("{a}::{b}")
 }
@@ -169,6 +169,38 @@ fn pname<'tcx>(f: &mut Fx<'_, 'tcx>, c: Option<E<'tcx>>, base: &str) -> String {
 }
 
 /// `match opt { .Some(x) => some(x) .None => none }`, over lookups by `&mut` too.
+/// `place.as_mut().map(|x| S { f: x, .. })`: the payload is lent for as long as the result lives, if there is one.
+fn opt_lent<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, r: E<'tcx>, c: E<'tcx>) -> Option<V> {
+    let ExprKind::MethodCall(m, x, [], _) = Fx::unblock(r).kind else { return None };
+    if m.ident.as_str() != "as_mut" { return None; }
+    let ExprKind::Closure(cl) = Fx::unblock(c).kind else { return None };
+    let xt = f.ety(x);
+    if f.cx.kind(xt) != K::Opt { return None; }
+    let pt = payload(xt, 0)?;
+    let body = f.cx.tcx.hir_body(cl.body);
+    if pt.is_ref() || !f.borrowy(f.ety(body.value)) || f.ety(body.value).is_ref() { return None; }
+    let p = f.op(x, false);
+    if !p.place { return None; }
+    let (l, mark) = (f.t("lent"), f.t("mark"));
+    let was = f.lent_mark.replace((mark.clone(), l.clone(), None));
+    let (nl, no) = (f.lines.len(), f.opens.len());
+    let v = f.nested(|f| { let v = crate::call::apply(f, cl, vec![V::place(mark.clone())]); V::atom(format!(".Some({})", v.at(1))) });
+    let got = std::mem::replace(&mut f.lent_mark, was)?.2;
+    if got.is_none() || uses(&v.s, &mark) || f.lines.len() != nl || f.opens.len() != no { f.lines.truncate(nl); while f.opens.len() > no { f.forget(f.opens.len() - 1); } return None; }
+    let ts = f.ty(pt);
+    match got.unwrap() {
+        Some((ds, var)) => {
+            f.emit(format!("let {l}: Vec<{ds}> = match std.mem.replace(mut {}, .None) {{\n.Some(x) => [{ds}.{var}([move x])]\n.None => []\n}}", p.s));
+            f.opened(l.clone(), format!("if {l}.len() > 0 {{\nmatch rs.back(move {l}) {{\n.{var}(v) => {} = .Some(rs.back(move v))\n_ => rt.panic(\"payload\")\n}}\n}}", p.s));
+        }
+        None => {
+            f.emit(format!("let {l}: Vec<{ts}> = rs.opt_vec(std.mem.replace(mut {}, .None))", p.s));
+            f.opened(l.clone(), format!("if {l}.len() > 0 {{\n{} = .Some(rs.back(move {l}))\n}}", p.s));
+        }
+    }
+    Some(V { seq: 0, ..V::bin(format!("if {l}.len() > 0 {{\n{}\n}} else {{\n.None\n}}", inner(&v.s)), 0) })
+}
+
 fn opt<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, r: E<'tcx>, name: Option<E<'tcx>>, some: impl FnOnce(&mut Fx<'a, 'tcx>, V) -> V, none: impl FnOnce(&mut Fx<'a, 'tcx>) -> V) -> V {
     if crate::slot::slot_probe(f, r) {
         if let Some(sl) = crate::slot::slot(f, r) {
@@ -187,6 +219,7 @@ fn opt<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, r: E<'tcx>, name: Option<E<'tcx>>, some: 
     if f.opens.len() > loans_before && f.lines[lines_before..].iter().any(|l| uses(l, &n)) {
         f.lines.truncate(lines_before);
         while f.opens.len() > loans_before { f.forget(f.opens.len() - 1); }
+        if let Some(c) = name { if let Some(v) = opt_lent(f, r, c) { return v; } }
         return f.todo("mutable reference escaping Option arm", r);
     }
     let b = f.nested(none);
@@ -274,6 +307,7 @@ pub fn default_of<'tcx>(f: &mut Fx<'_, 'tcx>, t: Ty<'tcx>) -> String {
         ty::Tuple(ts) => format!("({})", ts.iter().map(|t| default_of(f, t)).collect::<Vec<_>>().join(", ")),
         ty::Param(p) => format!("std.Default.default<{}>()", p.name),
         ty::Array(_, n) if n.try_to_target_usize(f.cx.tcx) == Some(0) => "[]".into(),
+        ty::Array(x, n) if !f.copy(x) => { let d = default_of(f, x); format!("[{}]", vec![d; n.try_to_target_usize(f.cx.tcx).unwrap_or(0) as usize].join(", ")) }
         ty::Array(x, n) => format!("[{}; {}]", default_of(f, x), n.try_to_target_usize(f.cx.tcx).unwrap_or(0)),
         _ => match f.k(t) { K::Str => "\"\"".into(), K::Vec | K::Slice | K::Once => "[]".into(), K::Opt => ".None".into(), K::Map => "Map.new()".into(), K::Set => "Set.new()".into(), K::Deque => "std.VecDeque.new()".into(), K::BMap => "std.BTreeMap.new()".into(), K::BSet => "std.BTreeSet.new()".into(), K::Phantom => "()".into(), K::Atomic => if matches!(t.kind(), ty::Adt(a, _) if f.cx.tcx.item_name(a.did()).as_str() == "AtomicBool") { "false".into() } else { "0".into() }, K::Cell | K::Lock => { let u = payload(t, 0).unwrap(); default_of(f, u) } _ => { if let ty::Adt(a, _) = t.kind() { if let Some(d) = f.cx.tcx.get_diagnostic_item(rustc_span::sym::Default).and_then(|tr| f.cx.tcx.all_impls(tr).find(|i| matches!(f.cx.tcx.type_of(*i).skip_binder().kind(), ty::Adt(b, _) if a == b))).and_then(|i| f.cx.tcx.associated_items(i).in_definition_order().next()) { let (c, io) = (f.cx.needs_cx.borrow().contains(&d.def_id), f.cx.needs_io.borrow().contains(&d.def_id)); if c || io { return format!("{}.default_({})", f.ty(t), if c { "mut cx" } else { "" }); } } } format!("{}.default()", f.ty(t)) } },
     }
@@ -413,7 +447,7 @@ fn special<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, c: &Call<'tcx>, k: &str, unused: bool
             let l = crate::slot::base(f, c.r());
             return Some(V::atom(format!("std.mem.take(mut {l})")));
         }
-        "RefCell::try_borrow" | "RefCell::try_borrow_mut" | "Mutex::try_lock" => return None,
+        "Mutex::try_lock" => return None,
         "LocalKey::with" | "LocalKey::with_borrow" | "LocalKey::with_borrow_mut" | "LocalKey::try_with" => {
             let v = f.ex(crate::pat::strip(f, c.r()), false);
             let x = f.nested(|f| crate::call::call_fn(f, &args[0], vec![v]));
@@ -543,6 +577,36 @@ fn special<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, c: &Call<'tcx>, k: &str, unused: bool
         "Rc::new" | "Arc::new" if matches!(f.k(t), K::Str | K::Vec) => { let v = f.val(&args[0], true); return Some(V::bin(v, 1)); }
         "Rc::new" | "Arc::new" => { let v = f.val(&args[0], false); let a = f.cx.arena(t, f.env); return Some(V::atom(format!("cx.{a}.insert({v})"))); }
         "Weak::upgrade" => { let v = bare(f, c.r()); let a = f.cx.arena(f.ety(crate::pat::strip(f, c.r())), f.env); return Some(V::atom(format!("rs.alive(cx.{a}, {})", v.s))); }
+        // Clones are not counted, so whoever asks owns the last one.
+        "Rc::try_unwrap" | "Arc::try_unwrap" => { let v = bare(f, &args[0]); let a = f.cx.arena(f.ety(crate::pat::strip(f, &args[0])), f.env); let n = f.t("h"); f.emit(format!("let {n} = {}", v.at(1))); return Some(V::atom(format!("cx.{a}.remove({n}).ok_or({n})"))); }
+        "Weak::strong_count" => { let r = c.recv.unwrap_or_else(|| &args[0]); let v = bare(f, r); let a = f.cx.arena(f.ety(crate::pat::strip(f, r)), f.env); return Some(V::atom(format!("cx.{a}.strong_count({})", v.s))); }
+        // Identities only have to differ, so any hash will do.
+        "DefaultHasher::new" => return Some(V::atom("14695981039346656037u64")),
+        "Hash::hash" if f.ty(f.ety(&args[0]).peel_refs()) == "u64" => { let v = f.op(c.r(), false); let vt = f.ety(c.r()).peel_refs(); let h = f.lhs(&args[0]); let x = if vt.is_integral() { format!("{}.to_u64()", v.post()) } else { format!("rs.text_hash({})", v.s) }; return Some(V::bin(format!("{h} = rs.hash_mix({h}, {x})"), 0)); }
+        "Hasher::finish" => { let v = f.op(c.r(), false); return Some(v); }
+        // A cell that is out answers as a borrowed one would.
+        "Result::ok" | "Result::is_err" | "Result::is_ok" | "RefCell::try_borrow" | "RefCell::try_borrow_mut" if crate::slot::is_tried(f, e) || matches!(m, "is_err" | "is_ok") && crate::slot::is_tried(f, c.r()) => {
+            let x = if matches!(m, "is_err" | "is_ok") { c.r() } else { e };
+            let sl = crate::slot::slot(f, x)?;
+            f.lines.extend(sl.pre);
+            let crate::pat::Test::Bool(b) = sl.test else { return None };
+            return Some(match m {
+                "is_err" => V::atom(format!("!{b}")), "is_ok" => V::atom(b),
+                "ok" => V { view: true, ..V::bin(format!("if {b} {{\n.Some({})\n}} else {{\n.None\n}}", sl.place), 0) },
+                _ => V { view: true, ..V::bin(format!("if {b} {{\n.Ok({})\n}} else {{\n.Err(())\n}}", sl.place), 0) },
+            });
+        }
+        "Weak::ptr_eq" => { let (r, s) = match c.recv { Some(r) => (r, &args[0]), None => (&args[0], &args[1]) }; let (a, b) = (bare(f, r), bare(f, s)); return Some(V::bin(format!("{} == {}", a.at(6), b.at(6)), 5)); }
+        "ptr::eq" if f.k(f.ety(crate::pat::strip(f, &args[0]))) == K::Rc || f.ty(f.ety(&args[0]).peel_refs()).ends_with("LuaTable") => { let (a, b) = (bare(f, &args[0]), bare(f, &args[1])); return Some(V::bin(format!("{} == {}", a.at(6), b.at(6)), 5)); }
+        "PartialOrd::lt" | "PartialOrd::gt" | "PartialOrd::le" | "PartialOrd::ge" if f.ety(c.r()).peel_refs().is_numeric() => { let (a, b) = (f.op(c.r(), true), f.op(&args[0], true)); return Some(V::bin(format!("{} {} {}", a.at(6), match m { "lt" => "<", "gt" => ">", "le" => "<=", _ => ">=" }, b.at(6)), 5)); }
+        "Option::transpose" => { let v = f.val(c.r(), false); return Some(V::atom(format!("rs.opt_transpose({v})"))); }
+        // A panic ends the program, so nothing is ever caught.
+        "panic::catch_unwind" => {
+            let x = match Fx::unblock(&args[0]).kind { ExprKind::Call(_, [x]) => x, _ => &args[0] };
+            let v = f.nested(|f| crate::call::call_fn(f, x, vec![])).at(1);
+            let ts = f.ty(t);
+            return Some(V::atom(format!("{ts}.Ok({v})")));
+        }
         "Rc::strong_count" | "Arc::strong_count" => { let v = bare(f, &args[0]); let a = f.cx.arena(f.ety(crate::pat::strip(f, &args[0])), f.env); return Some(V::atom(format!("cx.{a}.strong_count({})", v.s))); }
         "Rc::clone" | "Arc::clone" => { let v = bare(f, &args[0]); return Some(v); }
         "Rc::ptr_eq" | "Arc::ptr_eq" => { let (a, b) = (bare(f, &args[0]), bare(f, &args[1])); return Some(V::bin(format!("{} == {}", a.at(6), b.at(6)), 5)); }
@@ -811,7 +875,9 @@ fn number<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, c: &Call<'tcx>, h: &str, m: &str, t: T
 pub fn by_value<'tcx>(f: &mut Fx<'_, 'tcx>, k: &str, a: &[V]) -> Option<V> {
     let k = canon(k);
     if matches!(k.as_str(), "String::new" | "str::new") { return Some(V::atom("\"\"")); }
+    if a.is_empty() { if let Some(&(_, tpl, _)) = TABLE.iter().find(|r| r.0 == k && !r.1.contains('$')) { return Some(V::atom(tpl)); } }
     let v = a.first()?.clone();
+    if k == "slice::first" { return Some(V::atom(format!("{}.first()", v.post()))); }
     if k == "Option::as_ref" { return Some(V::atom(format!("rs.opt_view({})", v.s))); }
     if SAME.contains(&k.as_str()) { return Some(v); }
     let (h, m) = k.split_once("::")?;
