@@ -1,8 +1,8 @@
 //! Crate-wide state: names, gaps, runtime requests and per-function modes.
 use rustc_hir as hir;
 use rustc_hir::def::DefKind;
-use rustc_middle::ty::{self, Ty, TyCtxt};
-use rustc_span::def_id::{CrateNum, DefId, LOCAL_CRATE};
+use rustc_middle::ty::{self, Ty, TyCtxt, TypeVisitableExt};
+use rustc_span::def_id::{CrateNum, DefId, LocalDefId, LOCAL_CRATE};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -76,6 +76,9 @@ pub struct Cx<'tcx> {
     pub workspace_crates: Vec<String>,
     pub ty_depth: Cell<u8>,
     pub ambig_adts: HashSet<String>,
+    /// Monomorphized instances to emit after free items: (def, concrete args, Blood fn name).
+    pub mono_queue: RefCell<Vec<(LocalDefId, ty::GenericArgs<'tcx>, String)>>,
+    pub mono_done: RefCell<HashSet<String>>,
 }
 
 pub fn matches_crate_pattern(name: &str, patterns: &[String]) -> bool {
@@ -349,7 +352,75 @@ impl<'tcx> Cx<'tcx> {
     pub fn rust_copy(&self, t: Ty<'tcx>, env: ty::TypingEnv<'tcx>) -> bool { self.tcx.type_is_copy_modulo_regions(env, self.tcx.erase_and_anonymize_regions(self.unbind(t))) }
 
     /// Plain data in Rust, but it holds borrowed text or slices, which our structs and tuples own.
+    /// Whether `tr` is one of our traits that uses associated types (directly or via supertraits)
+    /// or generic type parameters (which Blood 0.0.20 cannot represent polymorphically).
+    pub fn trait_needs_mono(&self, tr: DefId) -> bool {
+        self.trait_needs_mono_in(tr, 0)
+    }
+
+    fn trait_needs_mono_in(&self, tr: DefId, depth: usize) -> bool {
+        if depth > 6 || !self.ours(tr) { return false; }
+        let tcx = self.tcx;
+        let has_assoc_ty = tcx.associated_items(tr).in_definition_order().any(|a| matches!(a.kind, ty::AssocKind::Type { .. }));
+        let has_ty_params = tcx.generics_of(tr).own_params.iter().any(|p| p.name.as_str() != "Self" && matches!(p.kind, ty::GenericParamDefKind::Type { .. }));
+        if has_assoc_ty || has_ty_params { return true; }
+        for c in self.clauses(tr) {
+            if let ty::ClauseKind::Trait(p) = c.kind().skip_binder() {
+                if p.def_id() != tr && self.trait_needs_mono_in(p.def_id(), depth + 1) { return true; }
+            }
+        }
+        false
+    }
+
+    /// Whether a local generic function has trait bounds or projections that require monomorphization.
+    pub fn needs_mono(&self, d: DefId) -> bool {
+        if !d.is_local() || !matches!(self.tcx.def_kind(d), DefKind::Fn | DefKind::AssocFn) { return false; }
+        let tcx = self.tcx;
+        let g = tcx.generics_of(d);
+        let has_own_ty = g.own_params.iter().any(|p| p.name.as_str() != "Self" && matches!(p.kind, ty::GenericParamDefKind::Type { .. }));
+        let has_parent_ty = g.parent.is_some_and(|p| tcx.generics_of(p).own_params.iter().any(|p| p.name.as_str() != "Self" && matches!(p.kind, ty::GenericParamDefKind::Type { .. })));
+        if !has_own_ty && !has_parent_ty { return false; }
+        for c in self.clauses(d) {
+            if let ty::ClauseKind::Trait(p) = c.kind().skip_binder() {
+                if self.trait_needs_mono(p.def_id()) { return true; }
+            }
+        }
+        let sig = self.sig(d);
+        sig.inputs_and_output.iter().any(|t| t.walk().any(|a| matches!(a.as_type().map(|x| x.kind()), Some(ty::Alias(_, ty::AliasTy { kind: ty::Projection { .. }, .. })))))
+    }
+
+    /// Registers a concrete monomorphized instance of a local fn or assoc const and returns its Blood path.
+    pub fn request_mono(&self, d: DefId, args: ty::GenericArgs<'tcx>) -> Option<String> {
+        let local = d.as_local()?;
+        let args = self.tcx.erase_and_anonymize_regions(args);
+        if args.has_param() || args.has_escaping_bound_vars() || args.has_non_region_infer() { return None; }
+        if args.types().any(|t| t.walk().any(|a| matches!(a.as_type().map(|x| x.kind()), Some(ty::FnDef(..) | ty::Closure(..) | ty::Coroutine(..))))) { return None; }
+        let env = ty::TypingEnv::fully_monomorphized();
+        let mut tags: Vec<String> = vec![];
+        if let Some(imp) = self.tcx.trait_impl_of_assoc(d) {
+            let tr = self.tcx.impl_trait_ref(imp).instantiate_identity().skip_norm_wip();
+            for t in tr.args.types() {
+                let t = if t.has_param() { ty::EarlyBinder::bind(self.tcx, t).instantiate(self.tcx, args).skip_norm_wip() } else { t };
+                tags.push(self.type_tag(self.norm(t, env)));
+            }
+        } else {
+            for t in args.types() {
+                tags.push(self.type_tag(self.norm(t, env)));
+            }
+        }
+        let base = self.name(d).1.replace('.', "_");
+        let sfx = if tags.is_empty() { "mono".to_string() } else { tags.join("_") };
+        let mname = cap_ident(&format!("{base}__{sfx}"));
+        let ns = self.mod_ns(d);
+        let key = format!("{ns}.{mname}");
+        if self.mono_done.borrow_mut().insert(key.clone()) {
+            self.mono_queue.borrow_mut().push((local, args, mname.clone()));
+        }
+        Some(if ns == *self.cur_ns.borrow() { mname } else { key })
+    }
+
     pub fn textual(&self, t: Ty<'tcx>, depth: usize) -> bool {
+        if self.kind(t) == crate::types::K::Args { return true; }
         let held = |t: Ty<'tcx>| matches!(t.kind(), ty::Ref(_, u, m) if !m.is_mut() && matches!(self.kind(u), crate::types::K::Str | crate::types::K::Slice)) || self.textual(t, depth + 1);
         if depth > 6 { return false; }
         match t.kind() {
@@ -359,6 +430,20 @@ impl<'tcx> Cx<'tcx> {
             ty::Array(t, _) => held(t),
             _ => false,
         }
+    }
+
+    /// The `Deref::deref` impl method for one of our own ADT types, if any.
+    pub fn deref_impl(&self, t: Ty<'tcx>) -> Option<DefId> {
+        let ty::Adt(a, _) = t.kind() else { return None };
+        if !self.ours(a.did()) { return None; }
+        let tr = self.tcx.lang_items().deref_trait()?;
+        let imp = self.tcx.all_impls(tr).find(|i| matches!(self.tcx.type_of(*i).instantiate_identity().skip_norm_wip().kind(), ty::Adt(b, _) if b.did() == a.did()))?;
+        self.tcx.associated_items(imp).in_definition_order().find(|it| it.name().as_str() == "deref").map(|it| it.def_id)
+    }
+
+    /// Return type of `d` normalized in its own typing environment (matching its Blood signature).
+    pub fn fn_out(&self, d: DefId) -> Ty<'tcx> {
+        self.norm(self.sig(d).output(), ty::TypingEnv::non_body_analysis(self.tcx, d))
     }
 
     /// A function whose `&'static str` is its own to give away.

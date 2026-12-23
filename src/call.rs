@@ -5,7 +5,7 @@ use crate::types::K;
 use rustc_hir as hir;
 use rustc_hir::def::{CtorOf, DefKind, Res};
 use rustc_hir::ExprKind;
-use rustc_middle::ty::{self, Ty, TypeckResults};
+use rustc_middle::ty::{self, Ty, TypeVisitableExt, TypeckResults};
 use rustc_span::def_id::DefId;
 
 impl<'tcx> Cx<'tcx> {
@@ -24,7 +24,7 @@ pub fn fails_call<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>) -> Option<String> {
     let e = Fx::unblock(e);
     let d = f.cx.callee(f.tr, e)?;
     if !f.cx.ours(d) { return None; }
-    let out = f.cx.sig(d).output();
+    let out = f.cx.fn_out(d);
     f.cx.fails_of(out)?;
     let ty::Adt(_, a) = f.ety(e).kind() else { return None };
     let ty::Adt(_, b) = f.cx.norm(f.ret_ty, f.env).kind() else { return Some(ours(f, e, d)) };
@@ -34,15 +34,46 @@ pub fn fails_call<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>) -> Option<String> {
 }
 
 pub fn ours<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>, d: DefId) -> String {
-    let over = f.recv_over.take();
     let tcx = f.cx.tcx;
-    let sig = f.cx.sig(d);
-    let inputs = sig.inputs();
     let (args, method): (Vec<E<'tcx>>, bool) = match e.kind {
         ExprKind::MethodCall(_, r, a, _) => (std::iter::once(r).chain(a.iter()).collect(), true),
         ExprKind::Call(_, a) => (a.iter().collect(), false),
         _ => unreachable!(),
     };
+    let nid = if let ExprKind::Call(c, _) = e.kind { c.hir_id } else { e.hir_id };
+    let nargs = f.inst_args(f.tr.node_args(nid));
+    if !nargs.has_param() && !nargs.has_escaping_bound_vars() && !nargs.has_non_region_infer() && f.half.is_none() {
+        let mono_target = if let Some(tr) = tcx.trait_of_assoc(d) {
+            if f.cx.trait_needs_mono(tr) {
+                ty::Instance::try_resolve(tcx, ty::TypingEnv::fully_monomorphized(), d, nargs)
+                    .ok().flatten()
+                    .and_then(|inst| f.cx.request_mono(inst.def_id(), inst.args).map(|m| (inst.def_id(), inst.args, m)))
+            } else { None }
+        } else if f.cx.needs_mono(d) {
+            f.cx.request_mono(d, nargs).map(|m| (d, nargs, m))
+        } else { None };
+        if let Some((target_d, target_args, mname)) = mono_target {
+            let over = f.recv_over.take();
+            let inst_sig = ty::EarlyBinder::bind(tcx, f.cx.sig(target_d)).instantiate(tcx, target_args).skip_norm_wip();
+            let inputs = inst_sig.inputs();
+            let mut out = vec![];
+            for (i, a) in args.iter().enumerate() {
+                if i == 0 && method {
+                    if let Some(p) = &over { out.push(p.clone()); continue; }
+                }
+                let want = inputs.get(i).copied().map(|t| f.cx.norm(t, ty::TypingEnv::fully_monomorphized()));
+                out.push(arg_in(f, a, want, None));
+            }
+            if f.cx.needs_cx.borrow().contains(&target_d) {
+                let at = tcx.opt_associated_item(target_d).is_some_and(|a| a.is_method()) as usize;
+                out.insert(at.min(out.len()), "mut cx".into());
+            }
+            return format!("{mname}({})", out.join(", "));
+        }
+    }
+    let over = f.recv_over.take();
+    let sig = f.cx.sig(d);
+    let inputs = sig.inputs();
     let is_trait = tcx.trait_of_assoc(d).is_some() || tcx.trait_impl_of_assoc(d).is_some();
     let mut out = vec![];
     let half = f.half.take();
@@ -354,7 +385,7 @@ pub fn call_fn<'tcx>(f: &mut Fx<'_, 'tcx>, func: E<'tcx>, args: Vec<V>) -> V {
                 let v = f.ex(x, false);
                 if v.s.starts_with("rt.todo") { return f.todo("call of stubbed callable", func); }
                 let call_args = args.iter().map(|a| a.s.clone()).collect::<Vec<_>>().join(", ");
-                if v.s.contains('(') || v.s.contains('.') {
+                if v.s.contains('(') || v.s.contains('.') || v.s.starts_with('{') {
                     let g = f.t("g");
                     f.emit(format!("let {g} = {}", v.s));
                     return V::atom(format!("{g}({call_args})"));
@@ -371,7 +402,7 @@ pub fn call_fn<'tcx>(f: &mut Fx<'_, 'tcx>, func: E<'tcx>, args: Vec<V>) -> V {
                         if vn.as_str() == "Borrowed" { return V::atom(if a0.view { own(a0) } else if a0.place { format!("{}.to_vec()", a0.post()) } else { a0.s.clone() }); }
                     }
                 }
-                let a: Vec<String> = args.iter().map(|a| if a.place { format!("move {}", a.s) } else { a.s.clone() }).collect();
+                let a: Vec<String> = args.iter().map(|a| if a.view { own(a) } else if a.place { format!("move {}", a.s) } else { a.s.clone() }).collect();
                 if of == CtorOf::Variant {
                     return match crate::expr::variant_path_opt(f, p) {
                         Some(vp) => V::atom(format!("{vp}({})", a.join(", "))),
@@ -386,7 +417,7 @@ pub fn call_fn<'tcx>(f: &mut Fx<'_, 'tcx>, func: E<'tcx>, args: Vec<V>) -> V {
                     let mut a: Vec<String> = args.iter().zip(sig.inputs()).map(|(a, t)| { let p = f.cx.param(*t, Some(d), f.env); if p.mode == "mut" || p.mode == "move" && a.place { format!("{} {}", p.mode, a.s) } else { a.s.clone() } }).collect();
                     if f.cx.needs_cx.borrow().contains(&d) { let at = f.cx.tcx.opt_associated_item(d).is_some_and(|a| a.is_method()) as usize; a.insert(at, "mut cx".into()); }
                     let s = format!("{}({})", f.cx.qual(d), a.join(", "));
-                    return if f.cx.fails_of(sig.output()).is_some() { V::bin(format!("try {s}"), 0) } else { V::atom(s) };
+                    return if f.cx.fails_of(f.cx.fn_out(d)).is_some() { V::bin(format!("try {s}"), 0) } else { V::atom(s) };
                 }
                 let k = f.cx.short(d);
                 let own = f.cx.norm(f.ety(x).fn_sig(f.cx.tcx).skip_binder().output(), f.env);
@@ -408,7 +439,7 @@ pub fn call_fn<'tcx>(f: &mut Fx<'_, 'tcx>, func: E<'tcx>, args: Vec<V>) -> V {
     let v = f.ex(x, false);
     if v.s.starts_with("rt.todo") { return f.todo("call of stubbed callable", func); }
     let call_args = args.iter().map(|a| a.s.clone()).collect::<Vec<_>>().join(", ");
-    if v.s.contains('(') || v.s.contains('.') {
+    if v.s.contains('(') || v.s.contains('.') || v.s.starts_with('{') {
         let g = f.t("g");
         f.emit(format!("let {g} = {}", v.s));
         return V::atom(format!("{g}({call_args})"));

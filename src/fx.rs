@@ -3,7 +3,7 @@ use crate::cx::{kw, Cx};
 use crate::types::K;
 use rustc_hir as hir;
 use rustc_hir::{ExprKind, HirId, PatKind, StmtKind};
-use rustc_middle::ty::{self, Ty, TypeckResults};
+use rustc_middle::ty::{self, Ty, TypeVisitableExt, TypeckResults};
 use rustc_span::def_id::{DefId, LocalDefId};
 use std::collections::{HashMap, HashSet};
 
@@ -90,6 +90,8 @@ pub struct Fx<'a, 'tcx> {
     pub half_of: Option<crate::lend::Half>,
     /// Name suffix, arguments and receiver of the half being called.
     pub half: Option<(&'static str, Vec<String>, Option<String>)>,
+    /// Concrete generic arguments when translating a monomorphized instance.
+    pub subst: Option<ty::GenericArgs<'tcx>>,
 }
 
 impl<'a, 'tcx> Fx<'a, 'tcx> {
@@ -97,13 +99,35 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         let tcx = cx.tcx;
         let env = ty::TypingEnv::non_body_analysis(tcx, owner.to_def_id());
         let mode = cx.modes.get(&*cx.cur_fn.borrow()).cloned().unwrap_or_default();
-        Fx { cx, tr: tcx.typeck(owner), env, owner: owner.to_def_id(), lines: vec![], locals: HashMap::new(), loops: vec![], ret: Ret::Plain, ret_ty: tcx.types.unit, tmp: 0, mutated: HashSet::new(), restores: vec![], mode, inlined: 0, then_pre: vec![], closures: HashMap::new(), next_label: None, hint: None, unused: false, raw_iter: false, no_let: false, own_ret: false, kept: false, recv_over: None, opens: vec![], lent: false, choice: None, half_of: None, half: None }
+        Fx { cx, tr: tcx.typeck(owner), env, owner: owner.to_def_id(), lines: vec![], locals: HashMap::new(), loops: vec![], ret: Ret::Plain, ret_ty: tcx.types.unit, tmp: 0, mutated: HashSet::new(), restores: vec![], mode, inlined: 0, then_pre: vec![], closures: HashMap::new(), next_label: None, hint: None, unused: false, raw_iter: false, no_let: false, own_ret: false, kept: false, recv_over: None, opens: vec![], lent: false, choice: None, half_of: None, half: None, subst: None }
     }
 
-    pub fn ty(&self, t: Ty<'tcx>) -> String { self.cx.ty(t, self.env) }
-    pub fn copy(&self, t: Ty<'tcx>) -> bool { self.cx.is_copy(t, self.env) }
-    pub fn ety(&self, e: E<'tcx>) -> Ty<'tcx> { self.cx.norm(self.tr.expr_ty(e), self.env) }
-    pub fn aty(&self, e: E<'tcx>) -> Ty<'tcx> { self.cx.norm(self.tr.expr_ty_adjusted(e), self.env) }
+    pub fn new_mono(cx: &'a Cx<'tcx>, owner: LocalDefId, subst: ty::GenericArgs<'tcx>) -> Self {
+        let mut f = Self::new(cx, owner);
+        f.subst = Some(subst);
+        f.env = ty::TypingEnv::fully_monomorphized();
+        f
+    }
+
+    pub fn inst_ty(&self, t: Ty<'tcx>) -> Ty<'tcx> {
+        let t = if let Some(s) = self.subst {
+            if t.has_param() { ty::EarlyBinder::bind(self.cx.tcx, t).instantiate(self.cx.tcx, s).skip_norm_wip() } else { t }
+        } else { t };
+        self.cx.norm(t, self.env)
+    }
+
+    pub fn inst_args(&self, args: ty::GenericArgs<'tcx>) -> ty::GenericArgs<'tcx> {
+        let args = self.cx.tcx.erase_and_anonymize_regions(args);
+        if let Some(s) = self.subst {
+            if args.has_param() { return ty::EarlyBinder::bind(self.cx.tcx, args).instantiate(self.cx.tcx, s).skip_norm_wip(); }
+        }
+        args
+    }
+
+    pub fn ty(&self, t: Ty<'tcx>) -> String { self.cx.ty(self.inst_ty(t), self.env) }
+    pub fn copy(&self, t: Ty<'tcx>) -> bool { self.cx.is_copy(self.inst_ty(t), self.env) }
+    pub fn ety(&self, e: E<'tcx>) -> Ty<'tcx> { self.inst_ty(self.tr.expr_ty(e)) }
+    pub fn aty(&self, e: E<'tcx>) -> Ty<'tcx> { self.inst_ty(self.tr.expr_ty_adjusted(e)) }
     pub fn k(&self, t: Ty<'tcx>) -> K { self.cx.kind(t.peel_refs()) }
     pub fn emit(&mut self, s: impl Into<String>) { self.lines.push(s.into()); }
     pub fn t(&mut self, base: &str) -> String { self.tmp += 1; if self.tmp == 1 { format!("{base}_t") } else { format!("{base}_t{}", self.tmp) } }
@@ -156,6 +180,15 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
                 })).collect();
                 self.emit(format!("if {c} {{\n{}\n}} else {{\n{}\n}}", arms[0], arms[1]));
                 return;
+            }
+            if i + 1 == b.stmts.len() && b.expr.is_none() && dst != Dst::Unit {
+                if let StmtKind::Semi(x) | StmtKind::Expr(x) = s.kind {
+                    if self.ety(x).is_never() {
+                        self.tail(x, dst);
+                        if self.opens.len() > base { self.settle_tail(base, x, dst); }
+                        return;
+                    }
+                }
             }
             let before = self.opens.len();
             self.stmt(s);
@@ -259,7 +292,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         let unit_ok = |f: &mut Self| if early { f.emit("return"); } else if f.lines.is_empty() { f.emit("()"); };
         if t.is_never() {
             let unit_ret = self.ret_ty.is_unit() || self.ret_ty.is_never() || matches!(self.ret, Ret::Fmt | Ret::Me);
-            let ctrl = matches!(e.kind, ExprKind::Ret(..) | ExprKind::Break(..) | ExprKind::Continue(..) | ExprKind::Loop(..) | ExprKind::If(..) | ExprKind::Match(..) | ExprKind::Block(..));
+            let ctrl = matches!(e.kind, ExprKind::Ret(..) | ExprKind::Break(..) | ExprKind::Continue(..) | ExprKind::Loop(..) | ExprKind::If(..) | ExprKind::Match(..));
             self.tail(e, if unit_ret || ctrl { Dst::Unit } else { Dst::Val });
             return;
         }
@@ -545,13 +578,53 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         n
     }
 
+    fn zero_val(&mut self, t: Ty<'tcx>, depth: u8) -> Option<String> {
+        if depth > 4 { return None; }
+        let t = self.inst_ty(t);
+        match t.kind() {
+            ty::Bool => Some("false".into()),
+            ty::Int(_) | ty::Uint(_) | ty::Char => Some("0".into()),
+            ty::Float(_) => Some("0.0".into()),
+            ty::Tuple(ts) if ts.is_empty() => Some("()".into()),
+            ty::Tuple(ts) => {
+                let zs: Option<Vec<_>> = ts.iter().map(|u| self.zero_val(u, depth + 1)).collect();
+                Some(format!("({})", zs?.join(", ")))
+            }
+            _ if self.k(t) == K::Str => Some("\"\"".into()),
+            _ if self.k(t) == K::Vec => Some("[]".into()),
+            _ if self.k(t) == K::Opt => Some(".None".into()),
+            ty::Adt(a, args) if self.cx.ours(a.did()) => {
+                if a.is_enum() {
+                    let v = a.variants().iter().find(|v| v.fields.is_empty())?;
+                    Some(format!("{}.{}", self.cx.qual(a.did()), kw(v.name.as_str())))
+                } else if self.cx.tcx.get_diagnostic_item(rustc_span::sym::Default).is_some_and(|tr| self.cx.tcx.all_impls(tr).any(|i| matches!(self.cx.tcx.type_of(i).skip_binder().kind(), ty::Adt(b, _) if a == b))) {
+                    Some(crate::stdmap::default_of(self, t))
+                } else if a.is_struct() {
+                    let v = a.non_enum_variant();
+                    let mut fs = Vec::new();
+                    for f in &v.fields {
+                        let ft = self.cx.norm(f.ty(self.cx.tcx, args).skip_norm_wip(), self.env);
+                        if self.cx.kind(ft) == K::Phantom { continue; }
+                        let z = self.zero_val(ft, depth + 1)?;
+                        fs.push(format!("{}: {z}", crate::cx::field(f.name.as_str())));
+                    }
+                    let q = self.cx.qual(a.did());
+                    if fs.is_empty() { Some(format!("{q} {{}}")) } else { Some(format!("{q} {{ {} }}", fs.join(", "))) }
+                } else { None }
+            }
+            _ => None,
+        }
+    }
+
     fn let_(&mut self, l: &'tcx hir::LetStmt<'tcx>) {
         let Some(init) = l.init else {
             if let PatKind::Binding(_, id, name, _) = l.pat.kind {
-                let t = self.cx.norm(self.tr.pat_ty(l.pat), self.env);
+                let t = self.inst_ty(self.tr.pat_ty(l.pat));
                 let ts = self.ty(t);
-                let zero = match t.kind() { ty::Bool => "false".into(), ty::Int(_) | ty::Uint(_) | ty::Char => "0".into(), ty::Float(_) => "0.0".into(), _ if self.k(t) == K::Str => "\"\"".to_string(), _ if self.k(t) == K::Vec => "[]".into(), _ if self.k(t) == K::Opt => ".None".into(),
-                    _ => { let r = self.cx.gap("let without a value", l.span); format!("rt.todo({})", crate::lit::str_lit(&r)) } };
+                let zero = self.zero_val(t, 0).unwrap_or_else(|| {
+                    let r = self.cx.gap("let without a value", l.span);
+                    format!("rt.todo({})", crate::lit::str_lit(&r))
+                });
                 let n = self.declare(id, name.as_str(), ts.starts_with("view "));
                 self.emit(format!("let {n}: {ts} = {zero}"));
             }

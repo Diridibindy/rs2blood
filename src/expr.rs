@@ -5,7 +5,7 @@ use crate::types::K;
 use rustc_hir as hir;
 use rustc_hir::def::{CtorKind, CtorOf, DefKind, Res};
 use rustc_hir::{BinOpKind, ExprKind, HirId, QPath, UnOp};
-use rustc_middle::ty::{self, adjustment::Adjust, Ty};
+use rustc_middle::ty::{self, adjustment::Adjust, Ty, TypeVisitableExt};
 use rustc_span::def_id::DefId;
 
 pub fn variant_path_opt(f: &Fx<'_, '_>, variant: DefId) -> Option<String> {
@@ -60,9 +60,17 @@ pub fn path_text(f: &Fx<'_, '_>, q: &QPath<'_>, id: HirId) -> String {
         Res::Def(DefKind::Const | DefKind::AssocConst, d) => {
             if f.cx.ours(d) {
                 if crate::items::in_cx(f.cx, d) { return static_text(f, d); }
-                if tcx.trait_of_assoc(d).is_some() {
-                    if let Some(t) = f.tr.node_args(id).types().next() {
-                        let t = f.cx.norm(t, f.env);
+                if let Some(tr) = tcx.trait_of_assoc(d) {
+                    let args = f.inst_args(f.tr.node_args(id));
+                    if !args.has_param() && f.cx.trait_needs_mono(tr) {
+                        if let Ok(Some(inst)) = ty::Instance::try_resolve(tcx, ty::TypingEnv::fully_monomorphized(), d, args) {
+                            if let Some(m) = f.cx.request_mono(inst.def_id(), inst.args) {
+                                return format!("{m}()");
+                            }
+                        }
+                    }
+                    if let Some(t) = args.types().next() {
+                        let t = f.inst_ty(t);
                         let n = f.cx.name(d).1;
                         if matches!(t.kind(), ty::Param(p) if p.name.as_str() == "Self") {
                             return format!("Self.{}()", n.rsplit('.').next().unwrap());
@@ -119,15 +127,16 @@ pub fn cast(s: &V, from: Ty<'_>, to: Ty<'_>) -> V {
     let (a, b) = (crate::lit::suffix(from), crate::lit::suffix(to));
     if a == b || b.is_empty() { return s.clone(); }
     if matches!(from.kind(), ty::Bool) { return V::bin(format!("if {} {{ 1{b} }} else {{ 0{b} }}", s.at(1)), 0); }
-    if matches!(from.kind(), ty::Uint(_) | ty::Int(_)) && s.s.ends_with(a) && s.s[..s.s.len() - a.len()].chars().all(|c| c.is_ascii_digit()) {
-        let n: u128 = s.s[..s.s.len() - a.len()].parse().unwrap_or(0);
+    let digits = s.s.strip_suffix(a).unwrap_or(&s.s);
+    if matches!(from.kind(), ty::Uint(_) | ty::Int(_)) && !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
+        let n: u128 = digits.parse().unwrap_or(0);
         let max = match b { "i8" => 127, "i16" => 32767, "i32" => i32::MAX as u128, "i64" => i64::MAX as u128, "u8" => 255, "u16" => 65535, "u32" => u32::MAX as u128, "u64" => u64::MAX as u128, _ => u128::MAX };
         if n > max {
             let w = match b { "i8" | "u8" => 8, "i16" | "u16" => 16, "i32" | "u32" => 32, _ => 64 };
             let m = n & ((1u128 << w) - 1);
             return if b.starts_with('i') && m >> (w - 1) == 1 { V::bin(format!("-{}{b}", (1u128 << w) - m), 90) } else { V::atom(format!("{m}{b}")) };
         }
-        return V::atom(format!("{}{}{b}", &s.s[..s.s.len() - a.len()], if to.is_floating_point() { ".0" } else { "" }));
+        return V::atom(format!("{digits}{}{b}", if to.is_floating_point() { ".0" } else { "" }));
     }
     V::atom(format!("{}.to_{b}()", s.post()))
 }
@@ -157,8 +166,8 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         let v = self.ex(e, typed);
         if v.seq == 9 { return format!("rs.opt_slice(mut {})", v.s); }
         if v.seq == 8 { return self.todo("mutable reference in a Result", e).s; }
-        if matches!(t.kind(), ty::Param(_)) && v.place && v.s.contains(['[', '.']) { return crate::call::own(&v); }
         if self.copy(t) || !v.place || t.is_never() { return v.at(1); }
+        if matches!(t.kind(), ty::Param(_)) && v.place && v.s.contains(['[', '.']) { return crate::call::own(&v); }
         if v.view || self.cx.rust_copy(t, self.env) { return crate::call::own(&v); }
         if self.cx.fn_bound(t, self.owner).is_some() { return v.s; }
         format!("move {}", v.s)
@@ -220,7 +229,8 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
             K::Box if !matches!(self.ty(t).as_str(), "str") && self.ty(t).starts_with("Vec<") => V { seq: 1, ..V::place(format!("{}[0]", v.post())) },
             K::Rc | K::Weak => { let _ = e; let a = self.cx.arena(t, self.env); V::place(format!("cx.{a}.at({})", v.s)).viewed() }
             K::Other if matches!(t.kind(), ty::Adt(a, _) if self.cx.ours(a.did())) => {
-                V { place: true, ..V::atom(format!("{}.deref()", v.post())) }.viewed()
+                let cx_arg = if self.cx.deref_impl(t).is_some_and(|dd| self.cx.needs_cx.borrow().contains(&dd)) { "mut cx" } else { "" };
+                V { place: true, ..V::atom(format!("{}.deref({cx_arg})", v.post())) }.viewed()
             }
             _ => v,
         }
@@ -399,7 +409,13 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         let v = self.ex(bx, false);
         let k = self.k(self.aty(b));
         if matches!(k, K::Map | K::BMap) { let i = crate::call::arg_ref(self, i); return V { place: true, ..V::atom(format!("rs.{}({}, {i})", if k == K::Map { "at" } else { "bat" }, v.s)) }.viewed(); }
+        if self.ty(self.aty(b).peel_refs()) == "rt.Opaque" { return self.todo("index into foreign type", e); }
         if let Some((lo, hi)) = self.range(i) { return V { place: true, ..V::atom(format!("{}[{lo}..{hi}]", v.post())) }; }
+        if self.k(self.aty(i)) == K::Range {
+            let rv = self.op(i, false);
+            let rn = if rv.place { rv.s } else { let n = self.t("rng"); self.emit(format!("let {n} = {}", rv.at(1))); n };
+            return V { place: true, ..V::atom(format!("{}[{rn}.start..{rn}.end]", v.post())) };
+        }
         let v = if !v.place && !v.view && v.parts.is_empty() && matches!(k, K::Vec | K::Slice) && !self.no_let { let n = self.t("xs"); self.emit(format!("let {n} = {}", v.at(1))); V::place(n) } else { v };
         let i = self.op(i, true);
         let i = if i.p == 0 { format!("({})", i.s) } else { i.s };
@@ -479,6 +495,20 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
             }
             let va = self.ex(x, la && !lb);
             let vb = self.op(y, !lb || !la);
+            if matches!(o, BinOpKind::Eq | BinOpKind::Ne) && ta != tb {
+                if let (Some(d), ty::Adt(a, _)) = (self.tr.type_dependent_def_id(e.hir_id), ta.kind()) {
+                    if self.cx.ours(a.did()) {
+                        let args = self.inst_args(self.tr.node_args(e.hir_id));
+                        if let Ok(Some(inst)) = ty::Instance::try_resolve(self.cx.tcx, self.env, d, args) {
+                            if self.cx.ours(inst.def_id()) {
+                                let meth = self.cx.name(inst.def_id()).1.rsplit('.').next().unwrap().to_string();
+                                let call = format!("{}.{meth}({})", va.post(), vb.s);
+                                return if o == BinOpKind::Ne { V::bin(format!("!{call}"), 90) } else { V::atom(call) };
+                            }
+                        }
+                    }
+                }
+            }
             if self.seq(ta) && self.seq(tb) && self.k(ta) != self.k(tb) {
                 let s = format!("std.slice.eq({}, {})", va.s, vb.s);
                 return if o == BinOpKind::Ne { V::bin(format!("!{s}"), 90) } else { V::atom(s) };
@@ -525,6 +555,15 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
             }
             let k = format!("op_{}_{}_{}", self.k_name(ta), n, self.k_name(tb));
             return self.want(&k, vec![va.s, vb.s], &[self.aty(a), self.aty(b)], self.ety(e), e);
+        }
+        if ta.is_bool() && tb.is_bool() && matches!(o, BinOpKind::BitXor | BinOpKind::BitAnd | BinOpKind::BitOr) {
+            let va = self.ex(a, true);
+            let vb = self.op(b, true);
+            return match o {
+                BinOpKind::BitXor => V::bin(format!("{} != {}", va.at(6), vb.at(6)), 5),
+                BinOpKind::BitAnd => V::bin(format!("{} && {}", va.at(4), vb.at(4)), 3),
+                _ => V::bin(format!("{} || {}", va.at(3), vb.at(3)), 2),
+            };
         }
         let (la, lb) = (is_lit(a), is_lit(b));
         if matches!(o, BinOpKind::Shl | BinOpKind::Shr) {
@@ -672,13 +711,13 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         // Blood's closures live only as parameters.
         if v.s.contains(['[', '.']) || matches!(self.ety(c).peel_refs().kind(), ty::Dynamic(..)) && v.view { return self.todo("call of a stored closure", e); }
         let ats: Vec<String> = args.iter().enumerate().map(|(i, a)| crate::call::arg(self, a, sig.as_ref().and_then(|s| s.0.get(i).copied()), None)).collect();
-        if v.s.contains('.') || v.s.contains('(') { let n = self.t("g"); self.emit(format!("let {n} = {}", v.s)); return V::atom(format!("{n}({})", ats.join(", "))); }
+        if v.s.contains('.') || v.s.contains('(') || v.s.starts_with('{') { let n = self.t("g"); self.emit(format!("let {n} = {}", v.s)); return V::atom(format!("{n}({})", ats.join(", "))); }
         V::atom(format!("{}({})", v.post(), ats.join(", ")))
     }
 
     fn ours_v(&mut self, e: E<'tcx>, d: DefId) -> V {
         if let Some(v) = crate::facts::call(self, e, d) { return v; }
-        let out = self.cx.sig(d).output();
+        let out = self.cx.fn_out(d);
         let s = crate::call::ours(self, e, d);
         if self.cx.fails_of(out).is_some() { return V::bin(format!("try {s}"), 0); }
         let view = self.ty(self.ety(e)).starts_with("view ") && !self.cx.gives_text(d);
@@ -717,7 +756,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
                             if self.cx.ours(inst.def_id()) {
                                 meth = self.cx.name(inst.def_id()).1.rsplit('.').next().unwrap().to_string();
                                 if self.cx.needs_cx.borrow().contains(&inst.def_id()) { ats.insert(0, "mut cx".into()); }
-                                fails = self.cx.fails_of(self.cx.sig(inst.def_id()).output()).is_some();
+                                fails = self.cx.fails_of(self.cx.fn_out(inst.def_id())).is_some();
                             }
                         }
                         let s = format!("{}.{meth}({})", v.post(), ats.join(", "));

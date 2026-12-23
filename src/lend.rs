@@ -18,7 +18,7 @@ pub struct Open { pub name: String, pub restore: String, pub binders: Vec<HirId>
 pub enum Half { Take, Put }
 
 /// Run-time choice between places: the selector's name, a put per place and index slots.
-pub struct Choice { pub sel: String, pub puts: Vec<String>, pub slots: Vec<String>, pub name: String, pub bad: bool }
+pub struct Choice { pub sel: String, pub puts: Vec<String>, pub slots: Vec<String>, pub name: String, pub bad: bool, pub inner: std::collections::HashSet<HirId> }
 
 /// `(outer, T)` for `&mut T`, `Option<&mut T>` and `Result<&mut T, _>`.
 pub fn mut_out<'tcx>(cx: &crate::cx::Cx<'tcx>, t: Ty<'tcx>) -> Option<(K, Ty<'tcx>)> {
@@ -240,7 +240,8 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
 
     /// One arm of a run-time choice between places.
     fn choose(&mut self, e: E<'tcx>, v: V, t: Ty<'tcx>) -> String {
-        let bad = !v.place || v.seq == 3 && v.s.contains("slot") ;
+        let inner_root = root(e).is_some_and(|id| self.choice.as_ref().unwrap().inner.contains(&id));
+        let bad = !v.place || inner_root || v.seq == 3 && v.s.contains("slot") ;
         let x = if bad { None } else { self.taken(&v.s, t, true) };
         let Some(x) = x else { self.choice.as_mut().unwrap().bad = true; return self.todo("mutable reference chosen at run time", e).s; };
         // Index temporaries of this arm move to names that outlive it.
@@ -268,7 +269,18 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         self.lent = true;
         let gaps = self.cx.gaps.borrow().len();
         let opens = self.opens.len();
-        self.choice = Some(Choice { sel: sel.clone(), puts: vec![], slots: vec![], name: l.clone(), bad: false });
+        let mut inner = std::collections::HashSet::new();
+        {
+            struct B<'a>(&'a mut std::collections::HashSet<HirId>);
+            impl<'v> hir::intravisit::Visitor<'v> for B<'_> {
+                fn visit_pat(&mut self, p: &'v hir::Pat<'v>) {
+                    if let PatKind::Binding(_, id, _, _) = p.kind { self.0.insert(id); }
+                    hir::intravisit::walk_pat(self, p);
+                }
+            }
+            hir::intravisit::Visitor::visit_expr(&mut B(&mut inner), e);
+        }
+        self.choice = Some(Choice { sel: sel.clone(), puts: vec![], slots: vec![], name: l.clone(), bad: false, inner });
         let b = self.body(|f| f.tail(e, Dst::Val));
         let c = self.choice.take().unwrap();
         if c.bad || self.opens.len() != opens || c.puts.is_empty() { self.cx.gaps.borrow_mut().truncate(gaps); return None; }

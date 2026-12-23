@@ -110,12 +110,16 @@ fn pat_in<'tcx>(f: &mut Fx<'_, 'tcx>, p: P<'tcx>, extra: &mut Vec<String>) -> St
         }
         PatKind::Expr(e) => {
             let s = pat_lit(f, e);
-            if s.contains("rs.") || s.starts_with('[') { let n = f.t("x"); extra.push(format!("{n} == {s}")); return n; }
+            if s.contains("rs.") || s.starts_with('[') || is_const_pat(f, e) {
+                let n = f.t("x");
+                extra.push(format!("{n} == {s}"));
+                return n;
+            }
             s
         }
         PatKind::Range(a, b, end) => { let n = f.t("n"); let c = range_cond(f, &n, a, b, end); extra.push(c); n }
         PatKind::Or(ps) => {
-            if ps.iter().any(|p| has_range(p) || lent_tuple(f, p) || has_slice(p)) {
+            if ps.iter().any(|p| has_range(p) || lent_tuple(f, p) || has_slice(p) || has_const(f, p)) {
                 let n = f.t("n");
                 let v = V::place(n.clone());
                 let c: Vec<String> = ps.iter().map(|p| { let c = conds(f, p, &v); if c.is_empty() { "true".into() } else { c.join(" && ") } }).collect();
@@ -132,7 +136,7 @@ fn pat_in<'tcx>(f: &mut Fx<'_, 'tcx>, p: P<'tcx>, extra: &mut Vec<String>) -> St
             n
         }
         PatKind::Tuple(ps, dd) => {
-            let n = match f.cx.norm(f.tr.pat_ty(p), f.env).peel_refs().kind() { ty::Tuple(ts) => ts.len(), _ => ps.len() };
+            let n = match f.inst_ty(f.tr.pat_ty(p)).peel_refs().kind() { ty::Tuple(ts) => ts.len(), _ => ps.len() };
             let subs = expand(ps, dd, n);
             format!("({})", subs.iter().map(|s| s.map_or("_".into(), |s| pat(f, s, extra))).collect::<Vec<_>>().join(", "))
         }
@@ -166,6 +170,16 @@ fn pat_in<'tcx>(f: &mut Fx<'_, 'tcx>, p: P<'tcx>, extra: &mut Vec<String>) -> St
 }
 
 fn byref<'tcx>(f: &Fx<'_, 'tcx>, p: P<'tcx>) -> bool { f.tr.pat_binding_modes().get(p.hir_id).is_some_and(|m| matches!(m.0, hir::ByRef::Yes(..))) }
+
+fn is_const_pat(f: &Fx<'_, '_>, e: &hir::PatExpr<'_>) -> bool {
+    matches!(&e.kind, PatExprKind::Path(q) if matches!(f.tr.qpath_res(q, e.hir_id), hir::def::Res::Def(DefKind::Const | DefKind::AssocConst, _)))
+}
+
+fn has_const(f: &Fx<'_, '_>, p: &Pat<'_>) -> bool {
+    let mut r = false;
+    p.walk(|p| { if let PatKind::Expr(e) = p.kind { if is_const_pat(f, e) { r = true; } } true });
+    r
+}
 
 fn has_range(p: &Pat<'_>) -> bool { let mut r = false; p.walk(|p| { if matches!(p.kind, PatKind::Range(..)) { r = true; } true }); r }
 
@@ -214,7 +228,7 @@ fn conds_in<'tcx>(f: &mut Fx<'_, 'tcx>, p: P<'tcx>, v: &V) -> Vec<String> {
             c
         }
         PatKind::Tuple(ps, dd) => {
-            let n = match f.cx.norm(f.tr.pat_ty(p), f.env).peel_refs().kind() { ty::Tuple(ts) => ts.len(), _ => ps.len() };
+            let n = match f.inst_ty(f.tr.pat_ty(p)).peel_refs().kind() { ty::Tuple(ts) => ts.len(), _ => ps.len() };
             let mut c = vec![];
             for (i, s) in expand(ps, dd, n).into_iter().enumerate() {
                 if let Some(s) = s { let x = if v.parts.is_empty() { V::place(format!("{}.{i}", v.post())) } else { v.parts[i].clone() }; c.extend(conds(f, s, &x)); }
@@ -313,10 +327,20 @@ pub fn mutating<'tcx>(f: &Fx<'_, 'tcx>, p: P<'tcx>) -> bool {
 
 pub fn is_text<'tcx>(f: &mut Fx<'_, 'tcx>, init: E<'tcx>, p: P<'tcx>) -> String {
     if let Some(s) = some_pat(f, p) {
-        if let Some(sl) = crate::slot::slot(f, init) {
-            conds_ref(f, s, &sl);
-            f.then_pre.extend(sl.pre);
-            return match sl.test { Test::Bool(b) => b, Test::Some(x, i) => format!("{x} is .Some({i})") };
+        if !mutating(f, s) {
+            if let Some(sl) = crate::slot::slot(f, init) {
+                let c = conds(f, s, &V { seq: sl.seq, ..V::place(sl.place) });
+                f.then_pre.extend(sl.pre);
+                let mut all = vec![match sl.test { Test::Bool(b) => b, Test::Some(x, i) => format!("{x} is .Some({i})") }];
+                all.extend(c);
+                return all.join(" && ");
+            }
+        } else if irrefutable(f, s) {
+            if let Some(sl) = crate::slot::slot(f, init) {
+                conds_ref(f, s, &sl);
+                f.then_pre.extend(sl.pre);
+                return match sl.test { Test::Bool(b) => b, Test::Some(x, i) => format!("{x} is .Some({i})") };
+            }
         }
     }
     let x = strip(f, init);
@@ -324,10 +348,38 @@ pub fn is_text<'tcx>(f: &mut Fx<'_, 'tcx>, init: E<'tcx>, p: P<'tcx>) -> String 
         let (v, t) = f.mut_place(init, true);
         if v.place { if let Some(c) = f.payload(p, &v, t) { return if c.is_empty() { "true".into() } else { c.join(" && ") }; } }
         let r = f.cx.gap("mutable payload in a condition chain", init.span);
+        let mut bs = vec![];
+        bindings(p, &mut bs);
+        for (id, bp) in bs {
+            if let PatKind::Binding(_, _, name, _) = bp.kind {
+                let n = f.declare(id, name.as_str(), false);
+                f.then_pre.push(format!("let {n} = rt.todo({})", crate::lit::str_lit(&r)));
+            }
+        }
         return format!("rt.todo<bool>({})", crate::lit::str_lit(&r));
     }
     let v = f.op(x, true);
     let xt = f.ety(x);
+    if v.seq == 8 {
+        let (l, take) = (v.s.clone(), v.parts[0].s.clone());
+        let i = f.opens.iter().position(|o| o.name == l).unwrap();
+        let put = f.opens[i].restore.clone();
+        f.forget(i);
+        if let Some((_, u)) = crate::lend::mut_out(f.cx, xt) {
+            let ts = f.ty(u);
+            f.emit(format!("let {l}: Vec<{ts}> = match (try {take}) {{\n.Ok(v) => [v]\n.Err(_) => []\n}}"));
+            f.opened(l.clone(), format!("if {l}.len() > 0 {{\n{put}\n}}"));
+            if let PatKind::TupleStruct(ref q, [inner], _) = p.kind {
+                if ctor(f, q, p.hir_id).1 == ".Ok" {
+                    let c = conds(f, inner, &V { seq: 1, ..V::place(format!("{l}[0]")) });
+                    let mut all = vec![format!("{l}.len() > 0")];
+                    all.extend(c);
+                    return all.join(" && ");
+                }
+            }
+            return format!("{l}.len() > 0");
+        }
+    }
     let v = crate::stdmap::named(f, v, xt);
     if let ExprKind::Tup(es) = x.kind {
         let parts: Vec<V> = es.iter().map(|e| { let e = strip(f, e); f.op(e, false) }).collect();
@@ -390,8 +442,11 @@ fn checkout<'tcx>(f: &mut Fx<'_, 'tcx>, place: &str, t: Ty<'tcx>, p: P<'tcx>, ds
     let put = format!("{place} = {}", build("m", if copy { "" } else { "move " }));
     let mut lines = vec![];
     let test;
-    if copy { test = full; } else {
-        let gone = if f.k(t) == K::Opt { Some(".None".to_string()) } else { adt.variants().iter().find(|v| v.fields.is_empty()).map(|v| format!(".{}", kw(v.name.as_str()))) };
+    if copy {
+        test = full;
+        for (_, n) in &names { lines.push(format!("let {n} = {n}")); }
+    } else {
+        let gone = if f.k(t) == K::Opt { Some(".None".to_string()) } else { adt.variants().iter().find(|v| v.fields.is_empty()).map(|v| format!(".{}", kw(v.name.as_str()))).or_else(|| f.cx.hole(t, f.env)) };
         let take = match gone { Some(g) => format!("std.mem.replace(mut {place}, {g})"), None if !place.contains('[') => format!("move {place}"), None => { f.cx.gap("write through an element's enum payload, no empty variant", p.span); return None; } };
         lines.push(format!("let {full} = {take} else {{\nreturn rt.panic(\"payload\")\n}}"));
         test = if named { format!("{name} {{ .. }}") } else { format!("{name}({})", vec!["_"; names.len()].join(", ")) };
@@ -408,7 +463,17 @@ fn checkout<'tcx>(f: &mut Fx<'_, 'tcx>, place: &str, t: Ty<'tcx>, p: P<'tcx>, ds
 pub fn mut_if<'tcx>(f: &mut Fx<'_, 'tcx>, c: E<'tcx>, a: E<'tcx>, b: Option<E<'tcx>>, dst: Dst) -> Option<String> {
     let ExprKind::Let(l) = Fx::unblock(c).kind else { return None };
     if !mutating(f, l.pat) { return None; }
-    if some_pat(f, l.pat).is_some() && crate::slot::slot_probe(f, l.init) { return None; }
+    if let Some(s) = some_pat(f, l.pat) {
+        if crate::slot::slot_probe(f, l.init) {
+            if irrefutable(f, s) || b.is_some() { return None; }
+            let sl = crate::slot::slot(f, l.init)?;
+            let et = f.inst_ty(f.tr.pat_ty(s));
+            let (p, body) = checkout(f, &sl.place, et, s, dst, |f| f.tail(a, dst))?;
+            let test = match sl.test { Test::Bool(b) => b, Test::Some(x, i) => format!("{x} is .Some({i})") };
+            let pre = if sl.pre.is_empty() { String::new() } else { format!("{}\n", sl.pre.join("\n")) };
+            return Some(format!("if {test} {{\n{pre}if {} is {p} {{\n{body}\n}}\n}}", sl.place));
+        }
+    }
     let x = strip(f, l.init);
     let v = f.ex(x, true);
     if !v.place { return None; }
@@ -470,7 +535,21 @@ pub fn match_text<'tcx>(f: &mut Fx<'_, 'tcx>, s: E<'tcx>, arms: &'tcx [hir::Arm<
         if extra.is_empty() && (p == "_" || matches!(a.pat.kind, PatKind::Binding(..))) { wild = true; }
         guarded |= !extra.is_empty() && a.guard.is_none();
         let g = if extra.is_empty() { String::new() } else { format!(" if {}", extra.join(" && ")) };
-        let b = f.block_text(a.body, dst);
+        let mut mut_rebinds = vec![];
+        let mut bs = vec![];
+        bindings(a.pat, &mut bs);
+        for (bid, bp) in bs {
+            if let PatKind::Binding(m, _, _, _) = bp.kind {
+                if m.1.is_mut() && !byref(f, bp) {
+                    if let Some(loc) = f.locals.get(&bid) {
+                        if !loc.v.s.contains(['[', '.']) {
+                            mut_rebinds.push(format!("let {} = {}", loc.v.s, loc.v.s));
+                        }
+                    }
+                }
+            }
+        }
+        let b = f.body(|f| { f.lines.extend(mut_rebinds); f.tail(a.body, dst) });
         let needs_braces = b.contains('\n') || b.starts_with("let ") || b == "continue" || b == "break" || b.starts_with("break ") || b == "return" || b.starts_with("return ");
         let b = if b.is_empty() { "{}".into() } else if !needs_braces { b } else { format!("{{\n{b}\n}}") };
         out.push(format!("{p}{g} => {b}"));
@@ -512,7 +591,13 @@ fn chain_text<'tcx>(f: &mut Fx<'_, 'tcx>, x: E<'tcx>, tup: Option<&'tcx [hir::Ex
 
 pub fn let_else<'tcx>(f: &mut Fx<'_, 'tcx>, p: P<'tcx>, init: E<'tcx>, els: &'tcx hir::Block<'tcx>) {
     let e = f.body(|f| f.block(els, Dst::Unit));
-    let e = match e.rfind('\n').map_or(0, |i| i + 1) { i if e[i..].starts_with("rt.panic") => format!("{}return {}", &e[..i], e[i..].replacen("rt.panic<()>", "rt.panic", 1)), _ => e };
+    let e = match e.rfind('\n').map_or(0, |i| i + 1) {
+        i if e[i..].starts_with("rt.panic") => format!("{}return {}", &e[..i], e[i..].replacen("rt.panic<()>", "rt.panic", 1)),
+        i if !["return", "fail ", "break", "continue"].iter().any(|k| e[i..].starts_with(k)) => {
+            if e.is_empty() { "return rt.panic(\"unreachable\")".into() } else { format!("{e}\nreturn rt.panic(\"unreachable\")") }
+        }
+        _ => e,
+    };
     if let Some(s) = some_pat(f, p) {
         if let Some(sl) = crate::slot::slot(f, init) {
             conds_ref(f, s, &sl);
@@ -558,7 +643,7 @@ pub fn let_else<'tcx>(f: &mut Fx<'_, 'tcx>, p: P<'tcx>, init: E<'tcx>, els: &'tc
 }
 
 pub fn let_pat<'tcx>(f: &mut Fx<'_, 'tcx>, p: P<'tcx>, init: E<'tcx>) {
-    let t = f.cx.norm(f.tr.pat_ty(p), f.env);
+    let t = f.inst_ty(f.tr.pat_ty(p));
     match p.kind {
         PatKind::Wild => { f.tail(init, Dst::Unit); }
         PatKind::Binding(_, id, name, None) => let_name(f, id, name.as_str(), t, init),
@@ -570,7 +655,7 @@ pub fn let_pat<'tcx>(f: &mut Fx<'_, 'tcx>, p: P<'tcx>, init: E<'tcx>) {
                     let mut names: Vec<String> = vec![];
                     let mut binds = vec![];
                     for (p, e) in ps.iter().zip(es) {
-                        if let PatKind::Binding(_, id, n, _) = p.kind { let l = f.lines.len(); let_name(f, id, n.as_str(), f.cx.norm(f.tr.pat_ty(p), f.env), e); names.push(n.to_string()); binds.push(l); } else { f.tail(e, Dst::Unit); }
+                        if let PatKind::Binding(_, id, n, _) = p.kind { let l = f.lines.len(); let_name(f, id, n.as_str(), f.inst_ty(f.tr.pat_ty(p)), e); names.push(n.to_string()); binds.push(l); } else { f.tail(e, Dst::Unit); }
                     }
                     return;
                 }
@@ -592,6 +677,20 @@ pub fn let_pat<'tcx>(f: &mut Fx<'_, 'tcx>, p: P<'tcx>, init: E<'tcx>) {
         _ => {
             let x = strip(f, init);
             let v = f.ex(x, false);
+            let mut has_var = false;
+            p.walk(|q| {
+                if let PatKind::TupleStruct(ref qp, ..) | PatKind::Struct(ref qp, ..) = q.kind {
+                    if ctor(f, qp, q.hir_id).2 { has_var = true; }
+                }
+                true
+            });
+            if has_var {
+                let mut extra = vec![];
+                let mv = moves(f, &[p]) && v.place;
+                let s = pat(f, p, &mut extra);
+                f.emit(format!("let {s} = {}{} else {{\nreturn rt.panic(\"unreachable\")\n}}", if mv { "move " } else { "" }, v.at(1)));
+                return;
+            }
             let v = if v.place { v } else { let n = f.t("tup"); f.emit(format!("let {n} = {}", v.at(1))); V::place(n) };
             conds(f, p, &v);
         }

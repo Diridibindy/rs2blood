@@ -70,9 +70,19 @@ pub fn needs(cx: &Cx<'_>, known_cx: &HashSet<String>, known_io: &HashSet<String>
             // Shared values live in arenas in `cx`.
             if let ExprKind::MethodCall(_, r, ..) = e.kind { if self.tr.type_dependent_def_id(e.hir_id).is_some_and(|d| self.cx.short(d).starts_with("Write::")) && self.tr.expr_ty_adjusted_opt(r).is_some_and(|t| crate::types::is_writer(self.cx, t)) { self.io = true; } }
             let Some(mut t) = self.tr.expr_ty_opt(e) else { return hir::intravisit::walk_expr(self, e) };
-            for a in self.tr.expr_adjustments(e) { if let (ty::adjustment::Adjust::Deref(_), K::Rc | K::Weak) = (&a.kind, self.cx.kind(t)) { self.c = true; } t = a.target; }
+            for a in self.tr.expr_adjustments(e) {
+                if let ty::adjustment::Adjust::Deref(_) = &a.kind {
+                    if matches!(self.cx.kind(t), K::Rc | K::Weak) { self.c = true; }
+                    else if let Some(dd) = self.cx.deref_impl(t) { self.hit(dd); }
+                }
+                t = a.target;
+            }
             match e.kind {
-                ExprKind::Unary(hir::UnOp::Deref, x) => if matches!(self.cx.kind(self.tr.expr_ty_adjusted(x)), K::Rc | K::Weak) { self.c = true; },
+                ExprKind::Unary(hir::UnOp::Deref, x) => {
+                    let xt = self.tr.expr_ty_adjusted(x);
+                    if matches!(self.cx.kind(xt), K::Rc | K::Weak) { self.c = true; }
+                    else if let Some(dd) = self.cx.deref_impl(xt) { self.hit(dd); }
+                }
                 ExprKind::Call(_, args) | ExprKind::MethodCall(_, _, args, _) => if let Some(d) = self.cx.callee(self.tr, e) {
                     if !self.cx.ours(d) {
                         let k = self.cx.short(d);
@@ -147,6 +157,21 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
         for &id in &ids {
             let r = catch_unwind(AssertUnwindSafe(|| self.item(id)));
             if r.is_err() { self.set_fn(id.to_def_id()); self.cx.gap("translator panic on an item", tcx.def_span(id)); }
+        }
+        // Drain monomorphized instances queued during item translation (including transitive calls).
+        while let Some((id, subst, mname)) = {
+            let mut q = self.cx.mono_queue.borrow_mut();
+            if q.is_empty() { None } else { Some(q.remove(0)) }
+        } {
+            let d = id.to_def_id();
+            let ns = self.cx.mod_ns(d);
+            *self.cx.cur_ns.borrow_mut() = ns.clone();
+            let r = catch_unwind(AssertUnwindSafe(|| self.mono_item(id, subst, &mname)));
+            match r {
+                Ok(s) if !s.is_empty() => self.push(&ns, s),
+                Ok(_) => {}
+                Err(_) => { self.set_fn(d); self.cx.gap("translator panic on monomorphized item", tcx.def_span(id)); }
+            }
         }
         // Empty values the code (or a later crate) leaves behind, until no new type turns up.
         let mut done = HashSet::new();
@@ -286,8 +311,15 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
         let g = self.cx.generics(d);
         let mut s = format!("{}enum {name}{g} {{\n{},\n}}", self.derive_text(d), vs.join(",\n"));
         if a.variants().iter().all(|v| v.fields.is_empty()) && g.is_empty() && !a.variants().is_empty() {
-            let arms: Vec<String> = a.discriminants(tcx).map(|(i, x)| { let v = x.to_string(); let v: String = v.chars().take_while(|c| c.is_ascii_digit() || *c == '-').collect(); format!(".{} => {v}", kw(a.variant(i).name.as_str())) }).collect();
+            let pairs: Vec<(String, String)> = a.discriminants(tcx).map(|(i, x)| {
+                let v = x.to_string();
+                let v: String = v.chars().take_while(|c| c.is_ascii_digit() || *c == '-').collect();
+                (kw(a.variant(i).name.as_str()), v)
+            }).collect();
+            let arms: Vec<String> = pairs.iter().map(|(vn, v)| format!(".{vn} => {v}")).collect();
+            let rev: Vec<String> = pairs.iter().map(|(vn, v)| format!("{v} => {name}.{vn}")).collect();
             s.push_str(&format!("\n\nfn {name}.discr(x: {name}) -> i64 {{\nmatch x {{\n{}\n}}\n}}", arms.join("\n")));
+            s.push_str(&format!("\n\nfn {name}.from_discr(d: i64) -> {name} {{\nmatch d {{\n{}\n_ => rt.panic(\"invalid discriminant for {name}\")\n}}\n}}", rev.join("\n")));
         }
         s
     }
@@ -345,9 +377,85 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
             let b = tcx.hir_body_owned_by(id).value;
             let v = if let ExprKind::Call(_, [x]) = Fx::unblock(b).kind { let mut f = Fx::new(self.cx, id); f.nested(|f| crate::call::call_fn(f, x, vec![])).at(1) } else { "rt.todo(\"lazy static\")".into() };
             (self.cx.ty(u, env), v)
-        } else { (self.cx.ty(t, env), self.init(id, t)) };
+        } else {
+            let ts = self.cx.strip_view(self.cx.ty(t, env));
+            let mut v = self.init(id, t);
+            if let ty::Ref(_, u, _) = t.kind() {
+                if self.cx.dyn_trait(u).is_some() {
+                    let b = tcx.hir_body_owned_by(id).value;
+                    let init_ty = self.cx.norm(tcx.typeck(id).expr_ty(b).peel_refs(), env);
+                    if self.cx.dyn_trait(init_ty).is_none() {
+                        v = format!("{ts}.{}([{v}])", self.cx.dyn_variant(init_ty, env));
+                    }
+                }
+            }
+            (ts, v)
+        };
+        let ts = self.cx.strip_view(ts);
         let v = if v.contains("mut cx") || v.contains("cx.") { let r = self.cx.gap("global that needs the context", tcx.def_span(d)); format!("rt.todo({})", crate::lit::str_lit(&r)) } else { v };
         self.cx.statics.borrow_mut().push((ns, n.replace('.', "_").to_lowercase(), ts, v));
+    }
+
+    /// Emits a concrete monomorphized instance of a local function or associated constant.
+    fn mono_item(&self, id: LocalDefId, subst: ty::GenericArgs<'tcx>, mname: &str) -> String {
+        let tcx = self.cx.tcx;
+        let d = id.to_def_id();
+        self.set_fn(d);
+        let env = ty::TypingEnv::fully_monomorphized();
+        if matches!(tcx.def_kind(d), DefKind::AssocConst | DefKind::Const) {
+            let Some(body) = tcx.hir_maybe_body_owned_by(id) else { return String::new() };
+            let raw_t = tcx.type_of(d).instantiate(tcx, subst).skip_norm_wip();
+            let t = self.cx.norm(raw_t, env);
+            let ts = const_ret(self.cx.strip_view(self.cx.ty(t, env)));
+            let mut f = Fx::new_mono(self.cx, id, subst);
+            let v = f.nested(|f| V::bin(f.val(body.value, true), 1)).s;
+            return format!("fn {mname}() -> {ts} {{ {v} }}");
+        }
+        let Some(body) = tcx.hir_maybe_body_owned_by(id) else { return String::new() };
+        let raw_sig = self.cx.sig(d);
+        let sig = ty::EarlyBinder::bind(tcx, raw_sig).instantiate(tcx, subst).skip_norm_wip();
+        let out = self.cx.norm(sig.output(), env);
+        let (cx, io) = (self.cx.needs_cx.borrow().contains(&d), self.cx.needs_io.borrow().contains(&d));
+        let mut f = Fx::new_mono(self.cx, id, subst);
+        f.ret_ty = out;
+        f.ret = if self.cx.fails_of(out).is_some() { Ret::Fails(self.cx.fails_of(out).unwrap().1) } else if self.cx.is_fmt_result(out) { Ret::Fmt } else { Ret::Plain };
+        f.mutated = mutated(&f, body);
+        let mut ps = vec![];
+        let mut later = vec![];
+        for (p, t) in body.params.iter().zip(sig.inputs()) {
+            let t = self.cx.norm(*t, env);
+            if self.cx.kind(t) == K::Phantom { continue; }
+            let pr = self.cx.param(t, None, env);
+            let n = match p.pat.kind {
+                PatKind::Binding(m, bid, n, None) => {
+                    let n = f.declare(bid, n.as_str(), pr.ty == "view str");
+                    if m.1.is_mut() && pr.mode.is_empty() && !pr.ty.starts_with('(') { later.push(format!("let {n} = {n}")); }
+                    n
+                }
+                PatKind::Wild => f.t("p"),
+                _ => { let n = f.t("p"); crate::pat::conds(&mut f, p.pat, &V::place(n.clone())); n }
+            };
+            ps.push(format!("{}{n}: {}", if pr.mode.is_empty() { String::new() } else { format!("{} ", pr.mode) }, pr.ty));
+        }
+        let recv = tcx.opt_associated_item(d).is_some_and(|a| a.is_method());
+        if cx { ps.insert(recv as usize, "mut cx: rs.Cx".into()); }
+        let mut h = format!("fn {mname}({})", ps.join(", "));
+        let (rt, fails) = match self.cx.fails_of(out) { Some((t, e)) => (t, Some(self.cx.ty(e, env))), None => (out, None) };
+        if !(rt.is_unit() || rt.is_never() || matches!(f.ret, Ret::Fmt | Ret::Me)) { h.push_str(&format!(" -> {}", self.cx.ret(rt, env))); }
+        if io { h.push_str(" needs { std.sys.Host }"); }
+        if let Some(e) = fails { h.push_str(&format!(" fails {{ {e} }}")); }
+        let gaps = self.cx.gaps.borrow().len();
+        let r = catch_unwind(AssertUnwindSafe(|| {
+            f.lines.extend(later);
+            f.tail(body.value, Dst::Ret);
+            f.lines.join("\n")
+        }));
+        let b = match r {
+            Ok(b) => b,
+            Err(_) => { self.cx.gaps.borrow_mut().truncate(gaps); let r = self.cx.gap("translator panic", tcx.def_span(d)); format!("rt.todo({})", crate::lit::str_lit(&r)) }
+        };
+        if b.is_empty() { return format!("{h} {{}}"); }
+        if !b.contains('\n') && !b.starts_with("let ") && h.len() + b.len() < 110 { format!("{h} {{ {b} }}") } else { format!("{h} {{\n{b}\n}}") }
     }
 
     /// The type of this trait impl has an inherent method of the same name.
