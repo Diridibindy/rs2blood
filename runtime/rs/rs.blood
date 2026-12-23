@@ -143,7 +143,8 @@ pub fn rs.splitn(s: view str, n: u64, p: view str) -> Vec<str> {
     if n > 0 { out.push(s[at..s.len()].clone()) }
     out
 }
-pub fn rs.rsplit(s: view str, p: view str) -> Vec<str> { let v = rs.split(s, p); v.reverse(); v }
+pub fn rs.rsplit(s: view str, p: view str) -> Vec<view str> { let v = rs.split_views(s, p); v.reverse(); v }
+pub fn rs.retain<T>(mut v: Vec<T>, f: (T) -> bool) { v.retain(f) }
 pub fn rs.rsplitn(s: view str, n: u64, p: view str) -> Vec<str> {
     let out: Vec<str> = []
     let end = s.len()

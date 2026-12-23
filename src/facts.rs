@@ -102,7 +102,7 @@ impl<'tcx> Cx<'tcx> {
         let mut s = v.s.trim_start_matches("move ").to_string();
         if let Some(b) = s.strip_suffix(".view_of_mut()") { s = b.to_string(); }
         if !clean || !(v.place || v.s.starts_with("move ")) || !(s.starts_with("__p") || s.starts_with("cx.")) || temp(&s) && s.contains('[') || s.contains(['\n', '{']) { return None; }
-        if !f.lines.is_empty() && f.lines.iter().any(|l| l.starts_with("let ")) { return None; }
+        if !f.lines.is_empty() && f.lines.iter().any(|l| l.starts_with("let ") || l.contains("return")) { return None; }
         Some(Fact::Place { tpl: s, pre: f.lines })
     }
 

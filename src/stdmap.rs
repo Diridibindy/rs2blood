@@ -120,6 +120,8 @@ pub fn call<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>, d: DefId, k: &str, recv: Opt
         if matches!(k.as_str(), "Path::to_str" | "str::to_str") { return V { view: true, ..V::atom(format!("Option<view str>.Some({})", v.s)) }; }
         return v;
     }
+    // A closure call is written out in place, which needs a plain name or field to work on.
+    if matches!(k.as_str(), "Vec::retain") { if let Some(r) = recv { let v = V::atom(crate::call::recv_text(f, r, c.inputs[0])); if v.s.contains(['[', '(']) { let a = c.arg(f, 0); return V::atom(format!("rs.retain(mut {}, {})", v.s, a.at(1))); } let a = c.arg(f, 0); return V::atom(fill("$0.retain($1)", &[v, a])); } }
     let row = TABLE.iter().find(|r| r.0 == k).or_else(|| { let m = k.split_once("::").map(|x| x.1).unwrap_or(""); let base = match f.k(recv.map(|r| f.ety(r)).unwrap_or(t)) { K::Str => "str", K::Vec if k.starts_with("slice") => "Vec", _ => return None }; TABLE.iter().find(|r| r.0 == format!("{base}::{m}")) });
     if let Some(&(_, tpl, fl)) = row {
         let mut vs = vec![V::default()];
@@ -190,7 +192,8 @@ fn opt<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, r: E<'tcx>, name: Option<E<'tcx>>, some: 
     let b = f.nested(none);
     let n = if uses(&a.s, &n) { n } else { "_".into() };
     // The payload of an option in place has its plain type, as a literal does.
-    let own = !std::ptr::eq(crate::pat::strip(f, r), Fx::unblock(r)) && payload(f.ety(crate::pat::strip(f, r)), 0).is_some_and(|t| !t.is_ref());
+    // So has what a kept iterator over text answers.
+    let own = v.s.ends_with(".next()") || !std::ptr::eq(crate::pat::strip(f, r), Fx::unblock(r)) && payload(f.ety(crate::pat::strip(f, r)), 0).is_some_and(|t| !t.is_ref());
     let (a, b) = if own && b.s.starts_with('"') { (a, b) } else { level(a, b) };
     V { view: a.view, ..V::bin(format!("match {} {{\n.Some({n}) => {}\n.None => {}\n}}", v.s, a.at(0), b.at(0)), 0) }
 }
@@ -254,7 +257,7 @@ fn res<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, r: E<'tcx>, name: Option<E<'tcx>>, ok: im
     V { view: a.view, ..V::bin(format!("match {} {{\n.Ok({n}) => {}\n.Err({en}) => {}\n}}", v.s, a.at(0), b.at(0)), 0) }
 }
 
-fn mv<'tcx>(f: &Fx<'_, 'tcx>, v: V, t: Option<Ty<'tcx>>) -> V { if let Some(s) = t.and_then(|t| crate::iter::slice_of(&v, t)) { return V::atom(s); } if v.place && !v.view && t.is_some_and(|t| !f.copy(t) && !t.is_ref()) { V::bin(format!("move {}", v.s), 1) } else { v } }
+fn mv<'tcx>(f: &Fx<'_, 'tcx>, v: V, t: Option<Ty<'tcx>>) -> V { if let Some(s) = t.and_then(|t| crate::iter::slice_of(&v, t)) { return V::atom(s); } if v.place && !v.view && t.is_some_and(|t| !f.copy(t) && !t.is_ref()) { if f.cx.rust_copy(t.unwrap(), f.env) { return V::atom(crate::call::own(&v)); } V::bin(format!("move {}", v.s), 1) } else { v } }
 fn opt_prefix<'tcx>(f: &Fx<'_, 'tcx>, t: Ty<'tcx>, typed: bool) -> String {
     if typed { return String::new(); }
     let ts = f.ty(t);
@@ -668,13 +671,13 @@ fn option<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, c: &Call<'tcx>, m: &str, t: Ty<'tcx>, 
             let p_ty = if !ts.is_empty() && ts != "()" && !ts.starts_with("view ") { format!("<{ts}>") } else { String::new() };
             opt(f, r, None, |f, v| mv(f, v, pt), |_| V::atom(format!("rt.panic{p_ty}({msg})")))
         }
-        "map" => { let ut = f.ety(c.e); let fun = a?; let unit = payload(ut, 0).is_some_and(|t| t.is_unit()); if unit && unused { let v = opt(f, r, Some(fun), |f, v| crate::call::call_fn(f, fun, vec![v]), |_| V::atom("()")); return Some(v); } opt(f, r, Some(fun), |f, v| { let v = mv(f, v, None); let x = crate::call::call_fn(f, fun, vec![v]); let x = if x.place && !x.s.ends_with(')') && payload(ut, 0).is_some_and(|u| f.ty(u).starts_with('[') && matches!(u.kind(), ty::Ref(_, u, _) if matches!(u.kind(), ty::Slice(_)))) { V::atom(format!("{}.view_of()", x.post())) } else { x }; some_of_t(&opfx, own_if(f, x)) }, none) }
+        "map" => { let ut = f.ety(c.e); let fun = a?; let unit = payload(ut, 0).is_some_and(|t| t.is_unit()); if unit && unused { let v = opt(f, r, Some(fun), |f, v| crate::call::call_fn(f, fun, vec![v]), |_| V::atom("()")); return Some(v); } opt(f, r, Some(fun), |f, v| { let v = mv(f, v, None); let x = crate::call::call_fn(f, fun, vec![v]); let x = if x.place && !x.s.ends_with(')') && payload(ut, 0).is_some_and(|u| f.ty(u).starts_with('[') && matches!(u.kind(), ty::Ref(_, u, _) if matches!(u.kind(), ty::Slice(_)))) { V::atom(format!("{}.view_of()", x.post())) } else if payload(ut, 0).is_some_and(|u| u.ref_mutability().is_some_and(|m| m.is_mut())) { crate::lend::lent_item(x) } else { x }; some_of_t(&opfx, own_if(f, x)) }, none) }
         "and_then" => { let fun = a?; opt(f, r, Some(fun), |f, v| crate::call::call_fn(f, fun, vec![v]), none) }
         "map_or" => { let fun = &c.args[1]; let d = a?; opt(f, r, Some(fun), |f, v| crate::call::call_fn(f, fun, vec![v]), |f| V::bin(f.val(d, true), 1)) }
         "map_or_else" => { let fun = &c.args[1]; let d = a?; opt(f, r, Some(fun), |f, v| crate::call::call_fn(f, fun, vec![v]), |f| crate::call::call_fn(f, d, vec![])) }
         "is_some_and" => { let fun = a?; opt(f, r, Some(fun), |f, v| crate::call::call_fn(f, fun, vec![v]), |_| V::atom("false")) }
         "is_none_or" => { let fun = a?; opt(f, r, Some(fun), |f, v| crate::call::call_fn(f, fun, vec![v]), |_| V::atom("true")) }
-        "unwrap_or" => { let d = a?; opt(f, r, None, |f, v| mv(f, v, pt), |f| V::bin(f.val(d, true), 1)) }
+        "unwrap_or" => { let d = a?; let text = pt.is_some_and(|p| p.is_ref() && f.k(p) == K::Str); opt(f, r, None, |f, v| mv(f, v, pt), |f| if text { f.ex(d, true) } else { V::bin(f.val(d, true), 1) }) }
         "unwrap_or_else" => { let d = a?; opt(f, r, None, |f, v| mv(f, v, pt), |f| crate::call::call_fn(f, d, vec![])) }
         "unwrap_or_default" => opt(f, r, None, |f, v| mv(f, v, pt), |f| V::atom(default_of(f, t))),
         "ok_or" => { let d = a?; opt(f, r, None, |f, v| { let v = mv(f, v, pt); V::atom(format!(".Ok({})", v.s)) }, |f| { let s = f.val(d, true); V::atom(format!(".Err({s})")) }) }

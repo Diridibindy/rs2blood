@@ -183,7 +183,7 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
                 done.insert(i);
                 let (ns, n) = self.cx.name(i.to_def_id());
                 *self.cx.cur_ns.borrow_mut() = ns.clone();
-                if n.contains("InternalBitFlags") { continue; }
+                if n.contains("InternalBitFlags") || self.cx.adopted.get(&ns).is_some_and(|m| m.contains_key(&format!("{n}.hole"))) { continue; }
                 let s = self.cx.hole_fn(i.to_def_id()).unwrap_or_else(|| { self.set_fn(i.to_def_id()); let r = self.cx.gap("type without an empty value", tcx.def_span(i)); format!("fn {n}.hole() -> {n} {{ rt.todo({}) }}", crate::lit::str_lit(&r)) });
                 self.push(&ns, s);
             }
@@ -897,7 +897,15 @@ fn array_type(v: &str, ts: &str) -> String {
         i += 1;
     }
     if any { n += 1; }
-    format!("[{}; {n}]", &ts[1..ts.len() - 1])
+    // A list inside a row is the table's own.
+    let (mut el, mut from) = (ts[1..ts.len() - 1].to_string(), 0);
+    while let Some(i) = el[from..].find('[').map(|i| i + from) {
+        let mut d = 0;
+        let Some(j) = el[i..].char_indices().find(|(_, c)| { if *c == '[' { d += 1 } else if *c == ']' { d -= 1 } d == 0 }).map(|x| x.0 + i) else { break };
+        if !el[i..j].contains("; ") { el = format!("{}Vec<{}>{}", &el[..i], &el[i + 1..j], &el[j + 1..]); }
+        from = i + 1;
+    }
+    format!("[{el}; {n}]")
 }
 
 /// Bindings that borrow mutably and are used.

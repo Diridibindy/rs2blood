@@ -431,6 +431,7 @@ pub fn value<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>) -> V {
         return V::atom("()");
     }
     let v = f.ex(e, false);
+    if v.place && !f.copy(f.aty(e)) && !f.aty(e).is_ref() && f.cx.rust_copy(f.aty(e), f.env) { return V { place: false, ..V::atom(own(&v)) }; }
     if v.place && !f.copy(f.aty(e)) && !f.aty(e).is_ref() { return V { s: format!("move {}", v.s), p: 1, ..V::default() }; }
     v
 }

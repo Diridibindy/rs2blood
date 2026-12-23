@@ -188,7 +188,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         if matches!(t.kind(), ty::Ref(_, _, m) if !m.is_mut()) && self.k(t) == K::Str { let v = self.ex(e, true); return crate::call::own_str(&v); }
         if let (ty::Ref(_, u, m), ExprKind::Path(_) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::MethodCall(..)) = (t.kind(), &crate::pat::strip(self, e).kind) { if !m.is_mut() && matches!(u.kind(), ty::Slice(_)) { let x = crate::pat::strip(self, e); let v = self.ex(x, true); return if is_blood_vec(self, x) { crate::call::own(&v) } else { format!("{}.to_vec()", v.post()) }; } }
         // `Some(text)` keeps its own text too.
-        if self.cx.kind(t) == K::Opt { if let ExprKind::Call(c, [x]) = Self::unblock(e).kind { if self.ety(c).is_fn() && self.aty(x).is_ref() && matches!(self.k(self.aty(x)), K::Str | K::Slice) { return format!(".Some({})", self.stored(x, typed)); } } }
+        if self.cx.kind(t) == K::Opt { if let ExprKind::Call(c, [x]) = Self::unblock(e).kind { if matches!(c.kind, ExprKind::Path(QPath::Resolved(_, p)) if matches!(p.res, Res::Def(DefKind::Ctor(..), _))) && self.ety(c).is_fn() && self.aty(x).is_ref() && matches!(self.k(self.aty(x)), K::Str | K::Slice) { return format!(".Some({})", self.stored(x, typed)); } } }
         if self.cx.kind(t) == K::Opt && self.ty(t) == "Option<view str>" { let v = self.ex(e, true); return if v.s == ".None" { v.s } else { format!("rs.opt_own({})", v.s) }; }
         self.val(e, typed)
     }
@@ -437,6 +437,8 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
             let rn = if rv.place { rv.s } else { let n = self.t("rng"); self.emit(format!("let {n} = {}", rv.at(1))); n };
             return V { place: true, ..V::atom(format!("{}[{rn}.start..{rn}.end]", v.post())) };
         }
+        // A constant is its own place.
+        let v = if !v.place && matches!(crate::pat::strip(self, b).kind, ExprKind::Path(_)) && v.s.rsplit('.').next().is_some_and(|n| n.starts_with(|c: char| c.is_ascii_uppercase()) && n.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')) { V { place: true, ..v } } else { v };
         let v = if !v.place && !v.view && v.parts.is_empty() && matches!(k, K::Vec | K::Slice) && !self.no_let { let n = self.t("xs"); self.emit(format!("let {n} = {}", v.at(1))); V::place(n) } else { v };
         let i = self.op(i, true);
         let i = if i.p == 0 { format!("({})", i.s) } else { i.s };

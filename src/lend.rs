@@ -55,6 +55,15 @@ fn root<'tcx>(e: E<'tcx>) -> Option<HirId> {
     }
 }
 
+/// An element named as a place, as the one-element slice that stands for `&mut` to it.
+pub fn lent_item(v: V) -> V {
+    if !v.place || !v.s.ends_with(']') || !matches!(v.seq, 1..=3) { return v; }
+    if v.seq == 3 { return match v.s.strip_suffix("[0]") { Some(b) => V::atom(b), None => v }; }
+    let i = crate::expr::open(&v.s);
+    let (b, ix) = (&v.s[..i], &v.s[i + 1..v.s.len() - 1]);
+    V::atom(if v.seq == 1 { format!("{b}.slice_mut({ix}, {ix} + 1)") } else { format!("{b}[{ix}..{ix} + 1]") })
+}
+
 impl<'a, 'tcx> Fx<'a, 'tcx> {
     /// Whether a value of this type can keep a borrow alive.
     pub fn borrowy(&self, t: Ty<'tcx>) -> bool {
