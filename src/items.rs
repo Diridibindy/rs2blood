@@ -164,7 +164,7 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
             if q.is_empty() { None } else { Some(q.remove(0)) }
         } {
             let d = id.to_def_id();
-            let ns = self.cx.mod_ns(d);
+            let (ns, mname) = match mname.split_once('|') { Some((a, b)) => (a.to_string(), b.to_string()), None => (self.cx.mod_ns(d), mname) };
             *self.cx.cur_ns.borrow_mut() = ns.clone();
             let r = catch_unwind(AssertUnwindSafe(|| self.mono_item(id, subst, &mname)));
             match r {
@@ -422,10 +422,11 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
         f.mutated = mutated(&f, body);
         let mut ps = vec![];
         let mut later = vec![];
-        for (p, t) in body.params.iter().zip(sig.inputs()) {
+        let mut dg = vec![];
+        for (i, (p, t)) in body.params.iter().zip(sig.inputs()).enumerate() {
             let t = self.cx.norm(*t, env);
             if self.cx.kind(t) == K::Phantom { continue; }
-            let pr = self.cx.param(t, None, env);
+            let pr = dyn_param(self.cx, self.cx.param(t, None, env), t, i, &mut dg);
             let n = match p.pat.kind {
                 PatKind::Binding(m, bid, n, None) => {
                     let n = f.declare(bid, n.as_str(), pr.ty == "view str");
@@ -439,7 +440,7 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
         }
         let recv = tcx.opt_associated_item(d).is_some_and(|a| a.is_method());
         if cx { ps.insert(recv as usize, "mut cx: rs.Cx".into()); }
-        let mut h = format!("fn {mname}({})", ps.join(", "));
+        let mut h = format!("fn {mname}{}({})", with_generics(String::new(), &dg), ps.join(", "));
         let (rt, fails) = match self.cx.fails_of(out) { Some((t, e)) => (t, Some(self.cx.ty(e, env))), None => (out, None) };
         if !(rt.is_unit() || rt.is_never() || matches!(f.ret, Ret::Fmt | Ret::Me)) { h.push_str(&format!(" -> {}", self.cx.ret(rt, env))); }
         if io { h.push_str(" needs { std.sys.Host }"); }
@@ -577,7 +578,7 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
             match a.kind {
                 ty::AssocKind::Fn { .. } if crate::expr::is_any(self.cx, a.def_id) => {}
                 ty::AssocKind::Fn { .. } => {
-                    if a.defaultness(tcx).has_value() { if poly(self.cx, a.def_id) { self.cx.gap("default trait method with type parameters", tcx.def_span(a.def_id)); continue; } if let Some(l) = a.def_id.as_local() { out.push(self.func(l, Some(&n), true)); continue; } }
+                    if a.defaultness(tcx).has_value() { if poly(self.cx, a.def_id) { if !own_generics(self.cx, a.def_id).is_empty() { self.cx.gap("default trait method with type parameters", tcx.def_span(a.def_id)); } continue; } if let Some(l) = a.def_id.as_local() { out.push(self.func(l, Some(&n), true)); continue; } }
                     if poly(self.cx, a.def_id) { continue; }
                     self.cx.owner.set(Some(a.def_id));
                     let sig = self.cx.sig(a.def_id);
@@ -704,6 +705,21 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
                         _ => { self.cx.gap("associated type in an impl", tcx.def_span(i)); }
                     }
                 }
+                // Defaults the trait cannot hold are written out for this type.
+                let args = tcx.erase_and_anonymize_regions(tr.args);
+                if let ty::Adt(sa, _) = st.kind() { if self.cx.ours(sa.did()) && self.cx.generics(d).is_empty() && !args.iter().any(|a| a.as_type().is_some_and(|t| t.walk().any(|x| matches!(x.as_type().map(|t| t.kind()), Some(ty::Param(_)))))) {
+                    for a in tcx.associated_items(tr.def_id).in_definition_order() {
+                        if !matches!(a.kind, ty::AssocKind::Fn { .. }) || !a.defaultness(tcx).has_value() || crate::expr::is_any(self.cx, a.def_id) || !poly(self.cx, a.def_id) || !own_generics(self.cx, a.def_id).is_empty() { continue; }
+                        if tcx.associated_items(d).in_definition_order().any(|i| i.name() == a.name()) { continue; }
+                        let (sns, sn) = self.cx.name(sa.did());
+                        let n = crate::cx::cap_ident(&format!("{}{}", kw(a.name().as_str()), self.cx.poly_suffix(a.def_id)));
+                        match a.def_id.as_local() {
+                            Some(l) => self.cx.mono_queue.borrow_mut().push((l, args, format!("{sns}|{sn}.{n}"))),
+                            None if self.cx.adopted.contains_key(&self.cx.raw_name(tr.def_id).0) => {}
+                            None => { self.cx.gap("default method of another crate's trait", tcx.def_span(d)); }
+                        }
+                    }
+                } }
                 let g = self.cx.generics(d);
                 if matches!(st.peel_refs().kind(), ty::Param(_)) { self.cx.gap("blanket impl of our trait", tcx.def_span(d)); return; }
                 let st_blood = self.cx.ty(st, env).replace("view ", "");

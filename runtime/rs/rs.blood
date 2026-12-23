@@ -987,3 +987,28 @@ pub fn rs.fit_i64(x: u64) -> i64 { if x > 9223372036854775807 { rt.panic("128-bi
 pub fn rs.opt_items<T>(o: Option<Vec<T>>) -> Option<[T]> { match o { .Some(v) => .Some(v.view_of()), .None => .None } }
 pub fn rs.cmp_int(o: Ordering) -> i32 { match o { .Less => -1, .Equal => 0, .Greater => 1 } }
 pub fn rs.opt_list<T: std.Clone>(o: Option<[T]>) -> Option<Vec<T>> { match o { .Some(v) => .Some(v.to_vec()), .None => .None } }
+
+/// `anyhow::Error`: messages from the outermost context to the first cause.
+@derive(Clone, Show)
+pub struct rs.AnyError { chain: Vec<str> }
+pub fn rs.any(move s: str) -> rs.AnyError { rs.AnyError { chain: [move s] } }
+pub fn rs.any_ctx(move e: rs.AnyError, move s: str) -> rs.AnyError {
+    let c: Vec<str> = [move s]
+    for x in e.chain { c.push(x.clone()) }
+    rs.AnyError { chain: move c }
+}
+pub fn rs.any_text(e: rs.AnyError) -> str { if e.chain.is_empty() { "" } else { e.chain[0].clone() } }
+pub fn rs.any_full(e: rs.AnyError) -> str {
+    let s: str = ""
+    for i in 0..e.chain.len() { if i > 0 { s.push(": ") }
+        s.push(e.chain[i]) }
+    s
+}
+pub fn rs.any_debug(e: rs.AnyError) -> str {
+    let s: str = rs.any_text(e)
+    if e.chain.len() > 1 { s.push("\n\nCaused by:") }
+    for i in 1..e.chain.len() { s.push("\n    ")
+        if e.chain.len() > 2 { s.push("${i - 1}: ") }
+        s.push(e.chain[i]) }
+    s
+}

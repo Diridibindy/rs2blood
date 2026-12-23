@@ -104,6 +104,7 @@ fn show<'tcx>(f: &mut Fx<'_, 'tcx>, v: &V, t: Ty<'tcx>, debug: bool, e: E<'tcx>)
         _ if f.k(t) == K::Guard || f.k(t) == K::Cell => { let ty::Adt(_, a) = t.kind() else { return (v.s.clone(), true) }; let u = a.types().last().unwrap(); show(f, v, u, debug, e) }
         ty::Param(_) => (format!("std.text.show({})", v.s), false),
         _ if debug && f.k(t) != K::Other => (format!("std.text.show({})", v.s), false),
+        _ if f.k(t) == K::AnyError => (format!("rs.any_{}({})", if debug { "debug" } else { "text" }, v.s), false),
         _ => { let x = f.cx.gap(format!("format a {t}"), e.span); (str_lit(&format!("<{x}>")), false) }
     }
 }
@@ -126,6 +127,7 @@ fn text_of<'tcx>(f: &mut Fx<'_, 'tcx>, ps: Vec<Piece<'tcx>>) -> V {
                 if let (ExprKind::Lit(l), "display", 0x6000_0020) = (x.kind, kind.as_str(), flags) { if let LitKind::Str(l, _) = l.node { s.push_str(&esc(l.as_str())); continue; } }
                 let v = f.op(x, false);
                 let (mut c, mut raw) = match kind.as_str() {
+                    "display" if flags & (1 << 23) != 0 && f.k(t) == K::AnyError => (format!("rs.any_full({})", v.s), false),
                     "display" => if let (Some(p), true) = (&prec, t.is_floating_point() || f.k(t) == K::Str) { let p = count(f, p); (format!("rs.{}_prec({}, {p})", if t.is_floating_point() { t.to_string() } else { "str".into() }, v.s), false) } else { show(f, &v, t, false, x) },
                     "debug" => if let (Some(p), true) = (&prec, t.is_floating_point()) { let p = count(f, p); (format!("rs.{t}_prec({}, {p})", v.s), false) } else { show(f, &v, t, true, x) },
                     "lower_hex" | "upper_hex" | "binary" | "octal" if t.is_integral() => {

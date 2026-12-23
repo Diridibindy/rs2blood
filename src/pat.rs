@@ -711,6 +711,12 @@ pub fn let_pat<'tcx>(f: &mut Fx<'_, 'tcx>, p: P<'tcx>, init: E<'tcx>) {
     }
 }
 
+/// A stub that stands for a writable slice has to own its item.
+fn held_todo(s: String) -> String {
+    let Some(r) = s.strip_prefix("rt.todo<[") else { return s };
+    match r.find("]>(") { Some(i) if !r[..i].contains(';') => format!("rt.todo<Vec<{}>>({}", &r[..i], &r[i + 3..]), _ => s }
+}
+
 fn let_name<'tcx>(f: &mut Fx<'_, 'tcx>, id: HirId, name: &str, t: Ty<'tcx>, init: E<'tcx>) {
     let i = Fx::unblock(init);
     if let ExprKind::Closure(c) = i.kind { f.closures.insert(id, c); return; }
@@ -744,14 +750,14 @@ fn let_name<'tcx>(f: &mut Fx<'_, 'tcx>, id: HirId, name: &str, t: Ty<'tcx>, init
             if v.place { let v = stable(f, v); f.bind(id, v); return; }
             if was_call {
                 let n = f.declare(id, name, false);
-                f.emit(format!("let {n} = {}", v.at(1)));
+                f.emit(format!("let {n} = {}", held_todo(v.at(1))));
                 if !matches!(u.kind(), ty::Slice(_)) && f.ety(x).is_ref() { let v = V { seq: 3, ..V::place(format!("{n}[0]")) }; f.bind(id, v); }
                 return;
             }
             if !matches!(u.kind(), ty::Slice(_)) { if let Some(v) = f.chosen_place(i, u) { f.bind(id, v); return; } }
             let v = f.todo("mutable reference chosen at run time", i);
             let n = f.declare(id, name, false);
-            f.emit(format!("let {n} = {}", v.s));
+            f.emit(format!("let {n} = {}", held_todo(v.s)));
             if !matches!(u.kind(), ty::Slice(_)) { f.bind(id, V::place(format!("{n}[0]"))); }
             return;
         }

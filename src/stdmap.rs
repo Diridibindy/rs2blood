@@ -90,6 +90,21 @@ pub fn call<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>, d: DefId, k: &str, recv: Opt
     // `Trait::method(x, ..)` reads like `x.method(..)`.
     let (recv, args) = if recv.is_none() && !args.is_empty() && (tcx.trait_of_assoc(d).is_some() && tcx.associated_item(d).is_method() || tcx.inherent_impl_of_assoc(d).is_some() && tcx.associated_item(d).is_method()) { (Some(&args[0]), &args[1..]) } else { (recv, args) };
     if c128(&inputs, f.ety(e)) && ["wrapping_", "overflowing_", "saturating_", "checked_", "carrying_", "widening_", "leading_", "count_zeros", "swap_bytes", "reverse_bits", "rotate_", "_bytes", "isqrt"].iter().any(|m| k.contains(m)) { return f.todo(&format!("128-bit {}", k.rsplit("::").next().unwrap()), e); }
+    if crate::slot::opt_mut(f, e) && !f.cx.ours(d) && crate::slot::slot_probe(f, e) {
+        // `v.get_mut(i)` handed on as `Option<&mut T>`.
+        if let Some(sl) = crate::slot::slot(f, e) {
+            let u = payload(f.ety(e), 0);
+            if let Some(s) = u.and_then(|u| crate::iter::slice_of(&V { seq: sl.seq, ..V::place(sl.place.clone()) }, u)) {
+                let ts = f.ty(f.ety(e));
+                let n = f.t("got");
+                f.emit(format!("let {n}: {ts} = .None"));
+                let pre = sl.pre.iter().map(|l| format!("{l}\n")).collect::<String>();
+                let c = match sl.test { crate::pat::Test::Bool(b) => b, crate::pat::Test::Some(x, i) => format!("{x} is .Some({i})") };
+                f.emit(format!("if {c} {{\n{pre}{n} = .Some({s})\n}}"));
+                return V::place(n);
+            }
+        }
+    }
     let c = Call { d, recv, args, inputs, e, typed };
     let k = canon(k);
     let t = f.ety(e);
@@ -137,6 +152,8 @@ fn glam<'tcx>(f: &Fx<'_, 'tcx>, k: &str, _r: Option<E<'tcx>>) -> Option<String> 
     if !matches!(a, "Vec2" | "Vec3" | "Vec4" | "Quat" | "Mat3" | "Mat4") { return None; }
     Some(format!("{a}.{b}"))
 }
+
+fn own_v2<'tcx>(f: &Fx<'_, 'tcx>, v: V, t: Ty<'tcx>) -> String { crate::iter::own_v(f, &v, t) }
 
 fn payload<'tcx>(t: Ty<'tcx>, i: usize) -> Option<Ty<'tcx>> { if let ty::Adt(_, a) = t.peel_refs().kind() { a.types().nth(i) } else { None } }
 
@@ -407,6 +424,32 @@ fn special<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, c: &Call<'tcx>, k: &str, unused: bool
         "OnceLock::get" | "OnceCell::get" => { let v = bare(f, c.r()); let cp = payload(t, 0).is_some_and(|p| f.copy(p.peel_refs())); return Some(V { view: !cp, ..V::atom(format!("rs.first{}({})", if cp { "_c" } else { "" }, v.s)) }); }
         "OnceLock::get_mut" | "OnceCell::get_mut" => { let l = crate::slot::base(f, c.r()); return Some(V::atom(format!("rs.first_mut(mut {l})"))); }
         "Vec::push" | "VecDeque::push_back" if f.ty(f.aty(&args[0])).starts_with("view ") && f.k(f.aty(&args[0])) != K::Str => { let l = f.lhs(c.r()); let t = f.aty(&args[0]); let v = f.val(&args[0], true); let v = crate::iter::held(f, v, t); return Some(V::bin(format!("{l}.{}({v})", if h == "Vec" { "push" } else { "push_back" }), 0)); }
+        "Option::get_or_insert_with" | "Option::get_or_insert" | "Option::insert" | "Option::get_or_insert_default" => {
+            let (v, ot) = f.mut_place(c.r(), true);
+            let u = payload(ot, 0)?;
+            if !v.place { return None; }
+            let p = v.s;
+            let val = match h { _ if m == "get_or_insert_with" => f.nested(|f| { let v = crate::call::call_fn(f, &args[0], vec![]); let s = own_v2(f, v, u); V::bin(s, 1) }).at(1), _ if m == "get_or_insert_default" => default_of(f, u), _ => f.val(&args[0], true) };
+            f.emit(if m == "insert" { format!("{p} = .Some({val})") } else { format!("if {p}.is_none() {{\n{p} = .Some({val})\n}}") });
+            let l = f.t("lent");
+            let ts = f.ty(u);
+            f.emit(format!("let {l}: Vec<{ts}> = rs.opt_vec(std.mem.replace(mut {p}, .None))"));
+            f.opened(l.clone(), format!("if {l}.len() > 0 {{\n{p} = .Some(rs.pop(mut {l}))\n}}"));
+            return Some(V { seq: 1, ..V::place(format!("{l}[0]")) });
+        }
+        "Context::context" | "Context::with_context" => {
+            let r = c.r();
+            let rt = f.ety(r);
+            let (pt, et) = (payload(rt, 0), payload(rt, 1));
+            let text = |f: &mut Fx<'a, 'tcx>| { let (v, t) = if m == "context" { let x = crate::pat::strip(f, &args[0]); (f.ex(x, true), f.aty(x)) } else { let v = crate::call::call_fn(f, &args[0], vec![]); (v, f.cx.tcx.types.str_) }; if f.k(t.peel_refs()) == K::Str { V::atom(crate::call::own_str(&v)) } else { V::atom(crate::macros::shown(f, &v, t, false, &args[0])) } };
+            return Some(if f.k(rt) == K::Opt {
+                opt(f, r, None, |f, v| { let v = mv(f, v, pt); V::atom(format!(".Ok({})", v.s)) }, |f| { let s = text(f); V::atom(format!(".Err(rs.any({}))", s.s)) })
+            } else {
+                res(f, r, None, |f, v| { let v = mv(f, v, pt); V::atom(format!(".Ok({})", v.s)) }, |f, er| { let any = f.ety(c.e); let to = payload(any, 1).unwrap(); let er = mv(f, er, et); let x = convert(f, &er.s, et.unwrap(), to, c.e); let s = text(f); V::atom(format!(".Err(rs.any_ctx({x}, {}))", s.s)) })
+            });
+        }
+        "__private::format_err" | "Error::msg" if f.k(t) == K::AnyError => { let v = f.ex(crate::pat::strip(f, &args[0]), true); let at = f.aty(&args[0]); return Some(V::atom(if f.k(at.peel_refs()) == K::Args || f.k(at.peel_refs()) == K::Str { format!("rs.any({})", crate::call::own_str(&v)) } else { let s = crate::macros::shown(f, &v, at, false, &args[0]); format!("rs.any({s})") })); }
+        "__private::must_use" => { let v = f.val(&args[0], true); return Some(V::bin(v, 1)); }
         "OnceLock::set" | "OnceCell::set" => { let l = f.lhs(c.r()); let v = f.val(&args[0], true); return Some(if unused { V::bin(format!("if {l}.is_empty() {{\n{l}.push({v})\n}}"), 0) } else { V::atom(format!("rs.once_set(mut {l}, {v})")) }); }
         "OnceLock::get_or_init" | "OnceCell::get_or_init" => {
             let l = f.lhs(c.r());
@@ -790,6 +833,15 @@ pub fn by_value<'tcx>(f: &mut Fx<'_, 'tcx>, k: &str, a: &[V]) -> Option<V> {
 pub fn convert<'tcx>(f: &mut Fx<'_, 'tcx>, s: &str, from: Ty<'tcx>, to: Ty<'tcx>, e: E<'tcx>) -> String {
     let (from, to) = (f.cx.norm(from, f.env), f.cx.norm(to, f.env));
     if from == to { return s.to_string(); }
+    if f.k(to) == K::AnyError {
+        let from = from.peel_refs();
+        let b = V::bin(s, if s.contains(' ') { 0 } else { 100 });
+        if f.k(from) == K::Str { return format!("rs.any({})", crate::call::own_str(&b)); }
+        if let ty::Adt(a, _) = from.kind() { if f.cx.ours(a.did()) { return format!("rs.any({}.to_text())", s.trim_start_matches("move ")); } }
+        if f.k(from) == K::IoError { return format!("rs.any(rs.io_text({s}))"); }
+        let r = f.cx.gap(format!("text of a {from}"), e.span);
+        return format!("rs.any({})", crate::lit::str_lit(&r));
+    }
     if f.ty(to) == "str" {
         if from.is_char() { return format!("rs.char_text({s})"); }
         if matches!(f.k(from), K::Str) || f.ty(from) == "str" { if !from.is_ref() || s.starts_with('"') { return s.to_string(); } return crate::call::own(&V::bin(s, if s.contains(' ') { 0 } else { 100 })); }

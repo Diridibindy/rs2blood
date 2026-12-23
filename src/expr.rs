@@ -352,7 +352,13 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         let v = self.ex(x, false);
         if !v.place && self.ety(x).ref_mutability().is_some_and(|m| m.is_mut()) { let n = self.t("slot"); self.emit(format!("let {n} = {}", v.at(1))); return format!("{n}[0]"); }
         if !v.place { return self.todo("assignment to a computed place", a).s; }
-        crate::facts::writable(&v.s)
+        let s = crate::facts::writable(&v.s);
+        // A call that answers a slice needs a name before its item can be written.
+        if s.starts_with("cx.rc_") || !computed(&s) { return s; }
+        let mut d = 0;
+        let mut at = None;
+        for (i, c) in s.char_indices() { match c { '[' | '(' | '{' => d += 1, ']' | '}' => d -= 1, ')' => { d -= 1; if d == 0 { at = Some(i + 1); } } _ => {} } }
+        match at { Some(i) if s[i..].starts_with('[') => { let n = self.t("slot"); self.emit(format!("let {n} = {}", &s[..i])); format!("{n}{}", &s[i..]) } _ => s }
     }
 
     fn std_field(&mut self, v: V, t: Ty<'tcx>, n: &str, e: E<'tcx>) -> V {

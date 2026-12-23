@@ -5,7 +5,7 @@ use rustc_span::def_id::DefId;
 
 /// What a std type means to the translator.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum K { Str, Vec, Slice, Array, Deque, Map, Set, BMap, BSet, Heap, Opt, Res, Box, Rc, Weak, Cell, Lock, Guard, Once, Atomic, Iter, Phantom, Ordering, Range, IoError, Args, Fmtr, Nanos, Other }
+pub enum K { Str, Vec, Slice, Array, Deque, Map, Set, BMap, BSet, Heap, Opt, Res, Box, Rc, Weak, Cell, Lock, Guard, Once, Atomic, Iter, Phantom, Ordering, Range, IoError, AnyError, Args, Fmtr, Nanos, Other }
 
 pub struct Param { pub mode: &'static str, pub ty: String }
 
@@ -81,6 +81,7 @@ impl<'tcx> Cx<'tcx> {
                     "Formatter" => K::Fmtr,
                     s if s.starts_with("Atomic") => K::Atomic,
                     "Error" if self.raw_path(a.did()).contains("::io::") => K::IoError,
+                    "Error" if self.tcx.crate_name(a.did().krate).as_str() == "anyhow" => K::AnyError,
                     _ if self.iter_item(t).is_some() => K::Iter,
                     _ => K::Other,
                 }
@@ -287,6 +288,7 @@ impl<'tcx> Cx<'tcx> {
                 K::Ordering => "Ordering".into(),
                 K::Range => format!("rs.Range<{}>", args.types().next().map(|x| self.ty(x, env)).unwrap_or("u64".into())),
                 K::IoError => "std.sys.IoError".into(),
+                K::AnyError => "rs.AnyError".into(),
                 K::Args => "str".into(),
                 K::Fmtr => "str".into(),
                 K::Other if self.absent(d.did()) => "rt.Opaque".into(),

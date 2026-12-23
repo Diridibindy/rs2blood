@@ -160,12 +160,17 @@ impl<'tcx> Cx<'tcx> {
         if self.tcx.def_kind(d) != DefKind::AssocFn { return (ns, n); }
         let Some(t) = self.tcx.trait_item_of(d) else { return (ns, n) };
         if !self.ours(t) || !crate::items::poly(self, t) { return (ns, n); }
+        (ns, format!("{n}{}", self.poly_suffix(t)))
+    }
+
+    /// What a companion of trait method `t` adds to its name.
+    pub fn poly_suffix(&self, t: DefId) -> String {
         let tr = self.tcx.item_name(self.tcx.trait_of_assoc(t).unwrap()).to_string();
         let mut l = String::new();
         for (i, c) in tr.chars().enumerate() { if c.is_uppercase() && i > 0 && !l.ends_with('_') { l.push('_'); } l.extend(c.to_lowercase()); }
         // Two traits of one crate may share a name.
         if self.tcx.traits(t.krate).iter().filter(|x| self.tcx.item_name(**x).as_str() == tr).count() > 1 { let m = self.mod_ns(self.tcx.trait_of_assoc(t).unwrap()); l = format!("{}_{l}", m.rsplit('.').next().unwrap()); }
-        (ns, format!("{n}_{l}"))
+        format!("_{l}")
     }
 
     pub fn raw_name(&self, d: DefId) -> (String, String) {
