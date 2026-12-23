@@ -99,7 +99,11 @@ pub fn needs(cx: &Cx<'_>, known_cx: &HashSet<String>, known_io: &HashSet<String>
                     else if let Some(dd) = self.cx.deref_impl(xt) { self.hit(dd); }
                 }
                 // A stored function is called with everything it may need.
-                ExprKind::Call(g, _) if self.cx.callee(self.tr, e).is_none() && self.tr.expr_ty_opt(g).is_some_and(|t| { let u = t.peel_refs(); self.cx.callable(u).is_some() || matches!(u.kind(), ty::Dynamic(..)) }) => { self.c = true; self.io = true; }
+                ExprKind::Call(g, _) if self.cx.callee(self.tr, e).is_none() && self.tr.expr_ty_opt(g).is_some_and(|t| {
+                    let u = t.peel_refs();
+                    let env = ty::TypingEnv::non_body_analysis(self.cx.tcx, self.tr.hir_owner.to_def_id());
+                    self.cx.callable(u).is_some_and(|c| self.cx.stored_fn(c, env).is_some()) || matches!(u.kind(), ty::Dynamic(..)) && self.cx.stored_fn(u, env).is_some()
+                }) => { self.c = true; self.io = true; }
                 ExprKind::Call(_, args) | ExprKind::MethodCall(_, _, args, _) => if let Some(d) = self.cx.callee(self.tr, e) {
                     if !self.cx.ours(d) {
                         let k = self.cx.short(d);
@@ -684,7 +688,11 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
                 if crate::expr::is_any(self.cx, a.def_id) { continue; }
                 let io = self.cx.needs_io.borrow().contains(&a.def_id);
                 if poly(self.cx, a.def_id) && !(io && own_generics(self.cx, a.def_id).is_empty() && !self.cx.sig(a.def_id).inputs().iter().any(|t| matches!(t.kind(), ty::Ref(_, u, _) if self.cx.dyn_trait(u).is_some()))) { continue; }
-                let n = if io { self.cx.name(a.def_id).1.rsplit('.').next().unwrap().to_string() } else { n };
+                let (n, target) = if io {
+                    let base = self.cx.name(a.def_id).1.rsplit('.').next().unwrap().to_string();
+                    let t = crate::cx::cap_ident(&format!("{base}{}", self.cx.poly_suffix(a.def_id)));
+                    (base, Some(t))
+                } else { (n, None) };
                 self.cx.owner.set(Some(a.def_id));
                 let sig = self.cx.sig(a.def_id);
                 let mut dg = vec![];
@@ -706,7 +714,8 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
                 if self.cx.gives_own(a.def_id) { h.push_str(&format!(" -> {}", crate::cx::Cx::owned_text(&self.cx.ty(rt, env)))); } else if self.cx.gives_text(a.def_id) { h.push_str(" -> str"); } else if !unit { h.push_str(&format!(" -> {}", self.cx.ty(rt, env))); }
                 if self.cx.needs_io.borrow().contains(&a.def_id) { h.push_str(" needs { std.sys.Host }"); }
                 if let Some(e) = &fl { h.push_str(&format!(" fails {{ {e} }}")); }
-                rows.push(format!("sig\t{q}\t{n}{sfx}\t{h}\t{me}\t{}\t{}{}", args.join(", "), if fl.is_some() { "f" } else { "" }, if unit { "u" } else { "" }) + if io { "i" } else { "" });
+                let col = match &target { Some(t) => format!("{n}{sfx}:{t}{sfx}"), None => format!("{n}{sfx}") };
+                rows.push(format!("sig\t{q}\t{col}\t{h}\t{me}\t{}\t{}{}", args.join(", "), if fl.is_some() { "f" } else { "" }, if unit { "u" } else { "" }) + if io { "i" } else { "" });
                 }
             }
         });

@@ -276,8 +276,10 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         let (s, d) = (a.types().nth(0).unwrap(), b.types().nth(0).unwrap());
         if self.cx.dyn_trait(d).is_none() || matches!(s.kind(), ty::Dynamic(..)) { return v; }
         if matches!(s.kind(), ty::Param(_)) { let r = self.cx.gap("generic value as dyn Trait", rustc_span::DUMMY_SP); return V::atom(format!("rt.todo<{}>({})", self.ty(to), crate::lit::str_lit(&r))); }
+        let dt = self.ty(d);
+        if dt == "rt.Opaque" { let r = self.cx.gap("dyn generic trait", rustc_span::DUMMY_SP); return V::atom(format!("rt.todo<rt.Opaque>({})", crate::lit::str_lit(&r))); }
         let x = if v.place { format!("move {}", v.s) } else { v.at(1) };
-        V::atom(format!("{}.{}({x})", self.ty(d), self.cx.dyn_variant(s, self.env)))
+        V::atom(format!("{dt}.{}({x})", self.cx.dyn_variant(s, self.env)))
     }
 
     /// `Rc::new(x)` where `Rc<dyn Trait>` is wanted.
@@ -882,7 +884,10 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         let unused = std::mem::take(&mut self.unused);
         let Some(d) = self.tr.type_dependent_def_id(e.hir_id) else { return self.todo("unresolved method", e) };
         if self.cx.ours(d) {
-            if self.cx.tcx.trait_of_assoc(d).is_some() && matches!(self.aty(r).peel_refs().kind(), ty::Param(_) | ty::Dynamic(..)) && crate::items::own_generics(self.cx, d).len() > 0 { return self.todo(format!("poly dyn method {}", self.cx.tcx.def_path_str(d)), e); }
+            let rtk = self.aty(r).peel_refs().kind();
+            if self.cx.tcx.trait_of_assoc(d).is_some() && (matches!(rtk, ty::Param(_)) && crate::items::poly(self.cx, d) || matches!(rtk, ty::Dynamic(..)) && !crate::items::own_generics(self.cx, d).is_empty()) {
+                return self.todo(format!("poly trait method {}", self.cx.tcx.def_path_str(d)), e);
+            }
             return self.ours_v(e, d);
         }
         let k = self.cx.short(d);

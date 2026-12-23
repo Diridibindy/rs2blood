@@ -299,10 +299,7 @@ impl<'tcx> Cx<'tcx> {
                 Some(d) if matches!(self.tcx.item_name(d).as_str(), "Error" | "Any") => "str".into(),
                 Some(_) if is_writer(self, t) => "rs.Writer".into(),
                 _ if self.stored_fn(t, env).is_some() => self.stored_fn(t, env).unwrap().0,
-                _ => match self.fn_bound(t, rustc_span::def_id::CRATE_DEF_ID.to_def_id()) {
-                    Some((i, o)) => format!("fn({}) -> {}", self.closure_args(&i, env), self.ret(o, env)),
-                    None => "rt.Opaque".into(),
-                },
+                _ => "rt.Opaque".into(),
             },
             ty::Adt(d, _) if !self.ours(d.did()) && self.tcx.item_name(d.did()).as_str() == "DefaultHasher" => "u64".into(),
             ty::Adt(d, _) if !self.ours(d.did()) && matches!(self.tcx.item_name(d.did()).as_str(), "BorrowError" | "BorrowMutError") => "()".into(),

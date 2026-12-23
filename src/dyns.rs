@@ -49,13 +49,13 @@ pub fn merge(dirs: &[std::path::PathBuf], out: &Path) {
             let io = g[4].contains('i');
             let at = s.len();
             // name, parameters and result, receiver convention, forwarded arguments, flags
-            let (name, head, me, args, flags) = (&g[0], &g[1], &g[2], &g[3], &g[4]);
+            let ((name, target), head, me, args, flags) = (g[0].split_once(':').unwrap_or((&g[0], &g[0])), &g[1], &g[2], &g[3], &g[4]);
             let head = crate::facts::subst(head, "Self", &n);
             s.push_str(&format!("fn {}{name}{head} {{\n", if io { format!("{n}.") } else { String::new() }));
             if me == "none" { s.push_str(&format!("rt.panic(\"{n}.{name} has no receiver\")\n}}\n")); continue; }
             s.push_str("match me {\n");
             for (v, _) in &t.impls {
-                let c = format!("x[0].{name}({args})");
+                let c = format!("x[0].{target}({args})");
                 let (fails, unit) = (flags.contains('f'), flags.contains('u'));
                 if me == "mut" {
                     let call = if fails { format!("let r = try {c}\nme = .{v}(move x)\nmatch r {{\n.Ok(r) => r\n.Err(e) => fail e\n}}") } else if unit { format!("{c}\nme = .{v}(move x)") } else { format!("let r = {c}\nme = .{v}(move x)\nr") };
