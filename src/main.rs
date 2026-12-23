@@ -61,6 +61,9 @@ impl Callbacks for Tr {
         cx::scan_rt(&rt_dir, &mut rt);
         let mut adopted = HashMap::new();
         cx::scan_adopted(&adopted_dir, &mut adopted);
+        let (mut lift, mut alias) = (vec![], vec![]);
+        cx::scan_lines(&adopted_dir, "//lift ", &mut lift);
+        cx::scan_lines(&adopted_dir, "//alias ", &mut alias);
         let mut hand = HashMap::new();
         cx::scan_adopted(&hand_dir, &mut hand);
         let dir = self.out.join(&krate);
@@ -83,7 +86,8 @@ impl Callbacks for Tr {
             }
         }
         let ambig_adts: HashSet<String> = adt_counts.into_iter().filter(|(_, c)| *c > 1).map(|(n, _)| n).collect();
-        let cx = cx::Cx { tcx, owns, gaps: RefCell::new(vec![]), wants: RefCell::new(BTreeMap::new()), rt, modes, cur_ns: RefCell::new(String::new()), cur_fn: RefCell::new(String::new()), needs_cx: RefCell::new(HashSet::new()), needs_io: RefCell::new(HashSet::new()), io_used: Cell::new(false), owner: Cell::new(None), statics: RefCell::new(vec![]), adopted, hand, facts: RefCell::new(facts), arenas: RefCell::new(BTreeMap::new()), dyns: RefCell::new(Default::default()), fns: Cell::new(0), stubbed: Cell::new(0), tests: false, todo_n: Cell::new(0), lent_mut: RefCell::new(HashMap::new()), known_mut, holes: RefCell::new(holes), lacks: RefCell::new(Default::default()), workspace_crates, ty_depth: Cell::new(0), ambig_adts, mono_queue: RefCell::new(vec![]), mono_done: RefCell::new(HashSet::new()) };
+        let held = std::fs::read_dir(dir.parent().unwrap()).into_iter().flatten().flatten().flat_map(|e| std::fs::read_to_string(e.path().join("arenas.tsv")).unwrap_or_default().lines().filter_map(|l| Some(l.split_once('\t')?.1.to_string())).collect::<Vec<_>>()).collect();
+        let cx = cx::Cx { held, lift, alias, lifted: RefCell::new(BTreeMap::new()), by_h: Cell::new(false), tcx, owns, gaps: RefCell::new(vec![]), wants: RefCell::new(BTreeMap::new()), rt, modes, cur_ns: RefCell::new(String::new()), cur_fn: RefCell::new(String::new()), needs_cx: RefCell::new(HashSet::new()), needs_io: RefCell::new(HashSet::new()), io_used: Cell::new(false), owner: Cell::new(None), statics: RefCell::new(vec![]), adopted, hand, facts: RefCell::new(facts), arenas: RefCell::new(BTreeMap::new()), dyns: RefCell::new(Default::default()), fns: Cell::new(0), stubbed: Cell::new(0), tests: false, todo_n: Cell::new(0), lent_mut: RefCell::new(HashMap::new()), known_mut, holes: RefCell::new(holes), lacks: RefCell::new(Default::default()), workspace_crates, ty_depth: Cell::new(0), ambig_adts, mono_queue: RefCell::new(vec![]), mono_done: RefCell::new(HashSet::new()) };
         let (mut kc, mut ki) = (HashSet::new(), HashSet::new());
         for e in std::fs::read_dir(&self.out).into_iter().flatten().flatten() {
             if e.path() == dir { continue; }
@@ -100,6 +104,7 @@ impl Callbacks for Tr {
             let i: Vec<String> = fs.iter().map(|f| format!("{}: {}", f.0, f.2)).collect();
             o.files.entry(ns).or_default().push(format!("struct Globals {{\n{},\n}}\n\nfn Globals.new() -> Globals needs {{ std.sys.Host }} {{\nGlobals {{\n{},\n}}\n}}", d.join(",\n"), i.join(",\n")));
         }
+        for (ns, fs) in cx.lifted.borrow().iter() { o.files.entry(ns.clone()).or_default().push(call::lifted_text(fs, &cx.lift[0].1)); }
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         for (ns, items) in &o.files {
@@ -108,7 +113,9 @@ impl Callbacks for Tr {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             let mut s = format!("namespace {ns}\n");
             let mut last = "";
-            for i in items { let k = if i.starts_with("const ") { "const" } else { "" }; if !(k == "const" && last == "const") { s.push('\n'); } last = k; s.push_str(i); s.push('\n'); }
+            let mut seen = HashSet::new();
+            for i in items { if i.contains(".hole()") && !seen.insert(i) { continue; } let k = if i.starts_with("const ") { "const" } else { "" }; if !(k == "const" && last == "const") { s.push('\n'); } last = k; s.push_str(i); s.push('\n'); }
+            for (to, from) in cx.alias.iter().chain(&cx.lift) { s = s.replace(from.as_str(), to); }
             std::fs::write(p, out::indent(&s)).unwrap();
         }
         let mut g = String::new();

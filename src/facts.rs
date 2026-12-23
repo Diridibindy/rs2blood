@@ -139,7 +139,22 @@ impl<'tcx> Cx<'tcx> {
     /// The arena in `cx` behind `Rc<T>` or `Rc<RefCell<T>>`.
     pub fn arena(&self, t: Ty<'tcx>, env: ty::TypingEnv<'tcx>) -> String {
         let ty::Adt(_, a) = t.peel_refs().kind() else { return "rc_unknown".into() };
-        let u = self.shared_ty(a.types().nth(0).unwrap());
+        self.arena_of(self.shared_ty(a.types().nth(0).unwrap()), env)
+    }
+
+    /// Whether `fn T.m(me, mut cx, ..)` also exists as `T.m_h(h, mut cx, ..)`: `me` cannot be a view into `cx` there.
+    pub fn by_handle(&self, d: DefId) -> bool {
+        if self.held.is_empty() || !self.needs_cx.borrow().contains(&d) || self.tcx.inherent_impl_of_assoc(d).is_none() || !self.tcx.associated_item(d).is_method() || self.by_hand(d).is_some() || !self.generics(d).is_empty() { return false; }
+        if crate::lend::mut_out(self, self.sig(d).output()).is_some() || self.fact(d) != Fact::None { return false; }
+        let sig = self.sig(d);
+        let ty::Ref(_, u, m) = sig.inputs()[0].kind() else { return false };
+        let ty::Adt(a, g) = u.kind() else { return false };
+        if m.is_mut() || !self.ours(a.did()) || g.types().next().is_some() { return false; }
+        let (ns, n) = self.name(a.did());
+        self.held.contains(&format!("{ns}.{n}"))
+    }
+
+    pub fn arena_of(&self, u: Ty<'tcx>, env: ty::TypingEnv<'tcx>) -> String {
         let ns = std::mem::take(&mut *self.cur_ns.borrow_mut());
         let s = self.ty(u, env);
         *self.cur_ns.borrow_mut() = ns;

@@ -328,6 +328,13 @@ pub fn mutating<'tcx>(f: &Fx<'_, 'tcx>, p: P<'tcx>) -> bool {
     b.iter().any(|(id, p)| byref(f, p) && f.tr.node_type(*id).ref_mutability().is_some_and(|m| m.is_mut()) && f.mutated.contains(id))
 }
 
+/// Whether testing this `let` condition takes a value out of its place first.
+pub fn lends<'tcx>(f: &Fx<'_, 'tcx>, c: E<'tcx>) -> bool {
+    let ExprKind::Let(l) = c.kind else { return false };
+    if crate::slot::slot_probe(f, l.init) { return !crate::slot::is_tried(f, l.init); }
+    mutating(f, l.pat) || as_mut(f, l.init, l.pat)
+}
+
 pub fn is_text<'tcx>(f: &mut Fx<'_, 'tcx>, init: E<'tcx>, p: P<'tcx>) -> String {
     if let Some(s) = some_pat(f, p) {
         if !mutating(f, s) {

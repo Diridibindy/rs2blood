@@ -539,6 +539,30 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
     }
 
     pub fn if_text(&mut self, c: E<'tcx>, a: E<'tcx>, b: Option<E<'tcx>>, dst: Dst) -> String {
+        // `a && let Some(x) = place_mut()`: the loan may only start once `a` holds, so the rest is an `if` of its own.
+        let mut cs = vec![];
+        fn flat<'t>(c: E<'t>, out: &mut Vec<E<'t>>) { let c = Fx::unblock(c); match c.kind { ExprKind::Binary(o, a, b) if o.node == hir::BinOpKind::And => { flat(a, out); flat(b, out); } _ => out.push(c) } }
+        flat(c, &mut cs);
+        if (1..cs.len()).any(|k| crate::pat::lends(self, cs[k])) { return self.if_chain(&cs, a, b, dst); }
+        self.if_one(c, a, b, dst)
+    }
+
+    fn if_chain(&mut self, cs: &[E<'tcx>], a: E<'tcx>, b: Option<E<'tcx>>, dst: Dst) -> String {
+        let k = (1..cs.len()).find(|k| crate::pat::lends(self, cs[*k])).unwrap_or(cs.len());
+        if k == cs.len() && cs.len() == 1 { return self.if_one(cs[0], a, b, dst); }
+        let pre0 = std::mem::take(&mut self.then_pre);
+        let n = self.opens.len();
+        let first = self.cond(cs[0]);
+        let mut parts = vec![first];
+        for c in &cs[1..k] { let was = std::mem::replace(&mut self.no_let, true); let p = self.nested(|f| V::bin(f.cond(c), 3)); self.no_let = was; parts.push(p.at(3)); }
+        let pre = std::mem::replace(&mut self.then_pre, pre0);
+        let t = self.body(|f| { f.lines.extend(pre); if k == cs.len() { f.tail(a, dst) } else { let s = f.if_chain(&cs[k..], a, b, dst); f.emit(s); } });
+        let mut s = format!("if {} {{\n{t}\n}}", parts.join(" && "));
+        if let Some(b) = b { let e = self.body(|f| { f.undo(n); f.tail(b, dst) }); if !e.is_empty() { s.push_str(&format!(" else {{\n{e}\n}}")); } }
+        s
+    }
+
+    fn if_one(&mut self, c: E<'tcx>, a: E<'tcx>, b: Option<E<'tcx>>, dst: Dst) -> String {
         if let Some(s) = crate::pat::mut_if(self, c, a, b, dst) { return s; }
         let pre0 = std::mem::take(&mut self.then_pre);
         let n = self.opens.len();

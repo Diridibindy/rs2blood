@@ -783,7 +783,9 @@ pub fn rs.i16_saturating_mul(a: i16, b: i16) -> i16 { std.num.clamp(a.to_i64() *
 pub fn rs.i16_wrapping_mul(a: i16, b: i16) -> i16 { rs.i16_wrap(a.to_i64() * b.to_i64()) }
 pub fn rs.i16_wrap(x: i64) -> i16 { let v = x & 65535; (if v > 32767 { v - 65536 } else { v }).to_i16() }
 pub fn rs.find_map<T, U>(xs: [T], f: (T) -> Option<view U>) -> Option<view U> { for i in 0..xs.len() { let r = f(xs[i]); if r.is_some() { return r } }; .None }
-pub fn rs.map_at<K, V>(m: Map<K, V>, i: Option<u64>) -> Option<view V> { match i { .Some(i) => { let v = m.values_view(); let x: view V = v[i]; .Some(x) }, .None => .None } }
+// The value in a function of its own: with both in one the checker needs 20 s and more for a large type.
+pub fn rs.map_ref<K, V>(m: Map<K, V>, i: u64) -> view V { let v = m.values_view(); let x: view V = v[i]; x }
+pub fn rs.map_at<K, V>(m: Map<K, V>, i: Option<u64>) -> Option<view V> { match i { .Some(i) => { let x: view V = rs.map_ref(m, i); .Some(x) }, .None => .None } }
 pub fn rs.own_vec<T: std.Clone>(xs: [T]) -> Vec<T> { let out: Vec<T> = Vec.with_capacity(xs.len()); for i in 0..xs.len() { out.push(xs[i].clone()) }; out }
 pub fn rs.opt_text_eq(a: Option<view str>, b: Option<view str>) -> bool { match a { .Some(x) => match b { .Some(y) => x == y, .None => false }, .None => b.is_none() } }
 pub fn rs.map_index<K, V>(m: Map<K, V>, i: u64) -> Option<(view K, view V)> {

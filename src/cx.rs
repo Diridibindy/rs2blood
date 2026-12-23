@@ -72,6 +72,14 @@ pub struct Cx<'tcx> {
     /// Items of hand-written modules the current function wants and does not find.
     pub lacks: RefCell<std::collections::BTreeSet<String>>,
     /// Types some crate leaves an empty value of (`ns.Name`).
+    /// Types behind an `Rc` somewhere: their `&self` methods that need `cx` get a version that takes the handle.
+    pub held: HashSet<String>,
+    /// `//lift <enum> <fn type>` lines of the hand-written modules: closures of that type become variants of an enum
+    /// `Fn` in their module, wrapped in `<enum>`. `//alias <name> <type>` lines rename a type in the output.
+    pub lift: Vec<(String, String)>,
+    pub alias: Vec<(String, String)>,
+    pub lifted: RefCell<BTreeMap<String, Vec<Lifted>>>,
+    pub by_h: Cell<bool>,
     pub holes: RefCell<std::collections::BTreeSet<String>>,
     /// Workspace crate names or `prefix*` patterns treated as translated peers (`RS2BLOOD_OURS` / `RS2BLOOD_CRATES`).
     pub workspace_crates: Vec<String>,
@@ -170,6 +178,9 @@ impl<'tcx> Cx<'tcx> {
         for (i, c) in tr.chars().enumerate() { if c.is_uppercase() && i > 0 && !l.ends_with('_') { l.push('_'); } l.extend(c.to_lowercase()); }
         // Two traits of one crate may share a name.
         if self.tcx.traits(t.krate).iter().filter(|x| self.tcx.item_name(**x).as_str() == tr).count() > 1 { let m = self.mod_ns(self.tcx.trait_of_assoc(t).unwrap()); l = format!("{}_{l}", m.rsplit('.').next().unwrap()); }
+        // So may traits of two crates; the crate that sorts first says its name.
+        let own = self.tcx.crate_name(t.krate).to_string();
+        if self.tcx.crates(()).iter().chain([&LOCAL_CRATE]).any(|c| *c != t.krate && self.ours(c.as_def_id()) && self.tcx.crate_name(*c).as_str() > own.as_str() && self.tcx.traits(*c).iter().any(|x| self.tcx.item_name(*x).as_str() == tr)) { l = format!("{own}_{l}"); }
         format!("_{l}")
     }
 
@@ -495,6 +506,17 @@ pub fn scan_rt(dir: &std::path::Path, out: &mut HashSet<String>) {
 }
 
 /// Signatures of the hand-written modules, which win over generated ones.
+pub struct Lifted { pub name: String, pub caps: Vec<(String, String)>, pub text: String }
+
+/// The `//lift` or `//alias` lines (`tag`) below `dir`.
+pub fn scan_lines(dir: &std::path::Path, tag: &str, out: &mut Vec<(String, String)>) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.is_dir() { scan_lines(&p, tag, out); continue; }
+        for l in std::fs::read_to_string(&p).unwrap_or_default().lines() { if let Some((a, b)) = l.strip_prefix(tag).and_then(|r| r.split_once(' ')) { out.push((a.to_string(), b.to_string())); } }
+    }
+}
+
 pub fn scan_adopted(dir: &std::path::Path, out: &mut HashMap<String, HashMap<String, (bool, bool)>>) {
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let p = e.path();

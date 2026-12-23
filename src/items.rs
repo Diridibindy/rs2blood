@@ -111,7 +111,8 @@ pub fn needs(cx: &Cx<'_>, known_cx: &HashSet<String>, known_io: &HashSet<String>
         let d = id.to_def_id();
         let (ns, n) = cx.raw_name(d);
         if let Some((x, y)) = cx.by_hand(d) { if let Some(t) = tcx.trait_item_of(d) { if cx.ours(t) && !cx.adopted.contains_key(&cx.raw_name(t).0) { calls.entry(t).or_default().insert(d); } } if x { c.insert(d); } if y { io.insert(d); } continue; }
-        if let Some(sigs) = cx.adopted.get(&ns) {
+        // An impl here for a hand-written type of another crate is still ours to translate.
+        if let Some(sigs) = cx.adopted.get(&ns).filter(|s| s.contains_key(&n) || ns.split('.').next() == Some(tcx.crate_name(LOCAL_CRATE).as_str())) {
             if let Some(&(x, y)) = sigs.get(&n) { if x { c.insert(d); } if y { io.insert(d); } }
             continue;
         }
@@ -182,6 +183,7 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
                 done.insert(i);
                 let (ns, n) = self.cx.name(i.to_def_id());
                 *self.cx.cur_ns.borrow_mut() = ns.clone();
+                if n.contains("InternalBitFlags") { continue; }
                 let s = self.cx.hole_fn(i.to_def_id()).unwrap_or_else(|| { self.set_fn(i.to_def_id()); let r = self.cx.gap("type without an empty value", tcx.def_span(i)); format!("fn {n}.hole() -> {n} {{ rt.todo({}) }}", crate::lit::str_lit(&r)) });
                 self.push(&ns, s);
             }
@@ -472,7 +474,12 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
             let a = self.func_in(id, head, in_impl, Some(crate::lend::Half::Take));
             return format!("{a}\n\n{}", self.func_in(id, head, in_impl, Some(crate::lend::Half::Put)));
         }
-        self.func_in(id, head, in_impl, None)
+        let s = self.func_in(id, head, in_impl, None);
+        if s.is_empty() || !self.cx.by_handle(id.to_def_id()) { return s; }
+        self.cx.by_h.set(true);
+        let h = self.func_in(id, head, in_impl, None);
+        self.cx.by_h.set(false);
+        format!("{s}\n\n{h}")
     }
 
     fn func_in(&self, id: LocalDefId, head: Option<&str>, in_impl: bool, half: Option<crate::lend::Half>) -> String {
@@ -504,6 +511,14 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
                 ps.push(format!("mut {n}: {}", self.cx.ty(t, env)));
                 continue;
             }
+            if i == 0 && self.cx.by_h.get() {
+                let ty::Ref(_, u, _) = t.kind() else { unreachable!() };
+                let PatKind::Binding(_, bid, _, _) = p.pat.kind else { unreachable!() };
+                let a = self.cx.arena_of(u, env);
+                f.bind(bid, V::place(format!("cx.{a}.at(me_h)")).viewed());
+                ps.push(format!("me_h: rt.Handle<{}>", self.cx.ty(u, env)));
+                continue;
+            }
             let pr = dyn_param(self.cx, self.cx.param(t, Some(d), env), t, ps.len(), &mut dg);
             if self.cx.kind(t) == K::Phantom { continue; }
             let slice = matches!(t.kind(), ty::Ref(_, u, _) if matches!(u.kind(), ty::Slice(_)));
@@ -524,6 +539,7 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
         let (suffix, out) = match half { None => ("", out), Some(h) => { let (put, sfx, o) = half_sig(self.cx, out, h, env); if let Some(p) = put { ps.push(p); } (sfx, o) } };
         f.half_of = half;
         if half == Some(crate::lend::Half::Put) { f.ret = Ret::Plain; }
+        let suffix = if self.cx.by_h.get() { "_h" } else { suffix };
         let mut h = format!("fn {}{suffix}{}({})", head.map(|s| s.to_string()).unwrap_or_else(|| self.cx.name(d).1), with_generics(if in_impl { own_generics(self.cx, d) } else { self.cx.generics(d) }, &dg), ps.join(", "));
         let (rt, fails) = match self.cx.fails_of(out) { Some((t, e)) => (t, Some(self.cx.ty(e, env))), None => (out, None) };
         let place = matches!(fact, crate::facts::Fact::Place { .. });

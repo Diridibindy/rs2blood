@@ -1,5 +1,6 @@
 //! Calls: our functions, inlined closures and argument passing.
-use crate::cx::Cx;
+use crate::cx::{kw, Cx, Lifted};
+use rustc_hir::HirId;
 use crate::fx::{Fx, E, V};
 use crate::types::K;
 use rustc_hir as hir;
@@ -105,7 +106,16 @@ pub fn ours<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>, d: DefId) -> String {
         let r = args[0];
         let recv = match over { Some(p) => p, None => recv_text(f, r, inputs[0]) };
         // A shared value cannot be written while the callee holds `cx`: check it out.
-        let out_of = if cx && inputs[0].ref_mutability().is_some_and(|m| m.is_mut()) { crate::facts::handle_of(&recv) } else { None };
+        if cx && recv.starts_with("cx.rc_") && f.cx.by_handle(d) {
+            if let Some((_, h)) = crate::facts::handle_of(&crate::facts::writable(&recv)) {
+                out.insert(0, h);
+                return format!("{}_h{targs}({})", f.cx.qual(d), out.join(", "));
+            }
+        }
+        // A trait object leaves its slot for the call, like `&mut self`.
+        let dynamic = matches!(f.aty(r).peel_refs().kind(), ty::Dynamic(..)) && recv.starts_with("cx.rc_");
+        let recv = if dynamic && cx { crate::facts::writable(&recv) } else { recv };
+        let out_of = if cx && dynamic { crate::facts::handle_of(&recv) } else if cx && inputs[0].ref_mutability().is_some_and(|m| m.is_mut()) { crate::facts::handle_of(&recv) } else { None };
         // The same for a static: its field steps out of `cx`.
         let global = if cx && out_of.is_none() && recv.starts_with("cx.") && !recv.starts_with("cx.rc_") { Some(match recv.strip_suffix("[0]") { Some(b) => (b.to_string(), "own_t[0]"), None => (recv.clone(), "own_t") }) } else { None };
         let recv = if let Some(g) = &global { g.1.to_string() } else if out_of.is_some() { "own_t[0]".to_string() } else { recv };
@@ -286,9 +296,92 @@ pub fn own(v: &V) -> String {
 
 pub fn arg_ref<'tcx>(f: &mut Fx<'_, 'tcx>, a: E<'tcx>) -> String { let x = crate::pat::strip(f, a); f.op(x, false).s }
 
+/// Closure conversion: a closure stored as a value becomes a variant that holds its captures, and a function.
+fn lift<'tcx>(f: &mut Fx<'_, 'tcx>, c: &'tcx hir::Closure<'tcx>) -> Option<String> {
+    let tcx = f.cx.tcx;
+    let body = tcx.hir_body(c.body);
+    let prm: Vec<_> = body.params.iter().map(|p| { let t = f.tr.pat_adjustments().get(p.pat.hir_id).and_then(|a| a.first()).map(|a| a.source).unwrap_or(f.tr.pat_ty(p.pat)); let t = f.cx.norm(t, f.env); f.cx.param(t, None, f.env) }).collect();
+    let out = { let t = f.ety(body.value); f.ty(t) };
+    let sig = format!("fn({}) -> {out}", prm.iter().map(|p| if p.mode.is_empty() { p.ty.clone() } else { format!("{} {}", p.mode, p.ty) }).collect::<Vec<_>>().join(", "));
+    let ns = f.cx.cur_ns.borrow().clone();
+    let full = |s: &str| f.cx.abs(|| s.to_string());
+    let _ = full;
+    let to = f.cx.lift.iter().find(|(_, t)| *t == sig)?.0.clone();
+    // Captures, also those of closures that get pasted into this one.
+    let mut ids: Vec<HirId> = vec![];
+    let mut todo = vec![c.def_id];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(d) = todo.pop() {
+        if !seen.insert(d) { continue; }
+        for (id, _) in tcx.upvars_mentioned(d).into_iter().flatten() {
+            if let Some(c2) = f.closures.get(id) { todo.push(c2.def_id); } else if !ids.contains(id) && f.locals.contains_key(id) { ids.push(*id); }
+        }
+    }
+    let (mut caps, mut vals, mut was) = (vec![], vec![], vec![]);
+    for id in &ids {
+        let t = f.inst_ty(f.tr.node_type(*id));
+        let u = t.peel_refs();
+        if matches!(f.k(u), K::Cell | K::Lock) { let r = f.cx.gap("closure that owns a cell", c.fn_decl_span); return Some(format!("rt.todo<{to}>({})", crate::lit::str_lit(&r))); }
+        let ts = f.ty(u);
+        let ts = f.cx.strip_view(ts);
+        let ts = if let Some(x) = ts.strip_prefix('[').and_then(|x| x.strip_suffix(']')) { if x.contains(';') { ts.clone() } else { format!("Vec<{x}>") } } else { ts };
+        let base = tcx.hir_name(*id).to_string();
+        let mut n = kw(&if base == "self" { "me_c".to_string() } else { base });
+        while n == "cx" || caps.iter().any(|(m, _): &(String, String)| *m == n) { n.push('_'); }
+        let v = f.locals[id].v.clone();
+        vals.push(format!("{n}: {}", if f.copy(u) { v.s.clone() } else { own(&v) }));
+        was.push((*id, f.locals.remove(id).unwrap()));
+        f.bind(*id, V { view: !f.copy(u), ..V::place(n.clone()) });
+        caps.push((n, ts));
+    }
+    let mut ps = vec![];
+    for (p, m) in body.params.iter().zip(&prm) {
+        let n = match p.pat.kind { hir::PatKind::Binding(_, id, n, None) => f.declare(id, n.as_str(), false), _ => f.t("p") };
+        ps.push(format!("{}{n}: {}", if m.mode.is_empty() { String::new() } else { format!("{} ", m.mode) }, m.ty));
+    }
+    let saved = (std::mem::replace(&mut f.ret, crate::fx::Ret::Closure), std::mem::take(&mut f.restores), std::mem::take(&mut f.loops), std::mem::replace(&mut f.inlined, 0), f.ret_ty);
+    let opens = std::mem::take(&mut f.opens);
+    f.ret_ty = f.ety(body.value);
+    let b = f.body(|f| f.tail(body.value, crate::fx::Dst::Ret));
+    (f.ret, f.restores, f.loops, f.inlined, f.ret_ty) = saved;
+    f.opens = opens;
+    for (id, l) in was { f.locals.insert(id, l); }
+    let mut all = f.cx.lifted.borrow_mut();
+    let v = all.entry(ns.clone()).or_default();
+    let leaf: String = f.cx.cur_fn.borrow().strip_prefix(&format!("{ns}.")).unwrap_or("").chars().map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect();
+    let name = format!("F{}", v.len() + 1);
+    let mut text = format!("fn f{}_{leaf}(mut cx: rs.Cx, {}", v.len() + 1, ps.join(", "));
+    for (n, t) in &caps { text.push_str(&format!(", {n}: {t}")); }
+    text.push_str(&format!(") -> {out} needs {{ std.sys.Host }} {{\n{b}\n}}"));
+    v.push(Lifted { name: name.clone(), caps, text });
+    // The module's variant in the shared enum is its path below the crate in camel case.
+    let var: String = ns.split_once('.').map_or(ns.as_str(), |x| x.1).split(['.', '_']).map(|w| { let mut c = w.chars(); c.next().map(|a| a.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() }).collect();
+    Some(format!("{to}.{var}(Fn.{name}{})", if vals.is_empty() { String::new() } else { format!(" {{ {} }}", vals.join(", ")) }))
+}
+
+/// `enum Fn` of one module, its dispatch and its functions.
+pub fn lifted_text(fs: &[Lifted], sig: &str) -> String {
+    let mut s = String::from("enum Fn {\n");
+    for l in fs { s.push_str(&l.name); if !l.caps.is_empty() { s.push_str(&format!(" {{ {} }}", l.caps.iter().map(|(n, t)| format!("{n}: {t}")).collect::<Vec<_>>().join(", "))); } s.push('\n'); }
+    let (args, out) = sig.strip_prefix("fn(").and_then(|s| s.split_once(") -> ")).unwrap();
+    let ps: Vec<&str> = args.split(", ").collect();
+    let head: Vec<String> = ps.iter().enumerate().map(|(i, p)| match p.strip_prefix("mut ") { Some(t) => format!("mut a{i}: {t}"), None => format!("a{i}: {p}") }).collect();
+    let pass: Vec<String> = ps.iter().enumerate().map(|(i, p)| if p.starts_with("mut ") { format!("mut a{i}") } else { format!("a{i}") }).collect();
+    s.push_str(&format!("}}\n\nfn Fn.call(me: Fn, mut cx: rs.Cx, {}) -> {out} needs {{ std.sys.Host }} {{\nmatch me {{\n", head.join(", ")));
+    for l in fs {
+        let f = l.text[3..].split('(').next().unwrap();
+        let ns: Vec<String> = l.caps.iter().map(|c| c.0.clone()).collect();
+        s.push_str(&format!(".{}{} => {f}(mut cx, {}{})\n", l.name, if ns.is_empty() { String::new() } else { format!(" {{ {} }}", ns.join(", ")) }, pass.join(", "), ns.iter().map(|n| format!(", {n}")).collect::<String>()));
+    }
+    s.push_str("}\n}");
+    for l in fs { s.push_str("\n\n"); s.push_str(&l.text); }
+    s
+}
+
 /// A closure passed down stays a closure literal.
 pub fn closure_lit<'tcx>(f: &mut Fx<'_, 'tcx>, c: &'tcx hir::Closure<'tcx>) -> String {
     let body = f.cx.tcx.hir_body(c.body);
+    if !f.cx.lift.is_empty() { if let Some(s) = lift(f, c) { return s; } }
     let mut ps = vec![];
     let mut pre = vec![];
     for p in body.params {
