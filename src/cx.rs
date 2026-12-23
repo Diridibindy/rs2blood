@@ -496,7 +496,7 @@ pub fn scan_rt(dir: &std::path::Path, out: &mut HashSet<String>) {
         for l in std::fs::read_to_string(&p).unwrap_or_default().lines() {
             if let Some(n) = l.strip_prefix("namespace ") { ns = n.trim().trim_start_matches("rt").trim_start_matches('.').to_string(); }
             if let Some(r) = l.strip_prefix("pub struct ").or_else(|| l.strip_prefix("pub enum ")) { let n: String = r.trim_start_matches("rt.").chars().take_while(|c| c.is_alphanumeric()).collect(); out.insert(format!("type {n}")); }
-            if let Some(r) = l.strip_prefix("pub fn ") {
+            if let Some(r) = l.trim_start_matches("@inline ").strip_prefix("pub fn ") {
                 let n: String = r.chars().take_while(|c| c.is_alphanumeric() || "._".contains(*c)).collect();
                 let n = n.trim_start_matches("rt.").to_string();
                 out.insert(if ns.is_empty() { n } else { format!("{ns}.{n}") });

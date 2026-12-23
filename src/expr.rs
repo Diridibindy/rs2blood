@@ -106,12 +106,24 @@ pub fn path_text(f: &Fx<'_, '_>, q: &QPath<'_>, id: HirId) -> String {
                 ("consts", "OS") => "rs.text(\"linux\")".into(), ("consts", "ARCH") => "rs.text(\"x86_64\")".into(), ("consts", "FAMILY") => "rs.text(\"unix\")".into(),
                 ("consts", _) => { let w = if f.cx.raw_path(d).contains("f64") { "F64" } else { "F32" }; format!("rs.{w}_{b}") }
                 ("u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" | "f32" | "f64", "MAX" | "MIN" | "BITS") => match b { "MAX" => format!("std.{a}.MAX"), "MIN" if a.starts_with('u') => format!("0{a}"), "MIN" => format!("std.{a}.MIN"), _ => format!("{}u32", a[1..].to_string()) },
+                _ if f.cx.raw_path(d).contains("glam") && glam_const(f, a, b).is_some() => glam_const(f, a, b).unwrap(),
                 _ => { f.cx.gap(format!("std const {k}"), q.span()); format!("rt.todo(\"{k}\")") }
             }
         }
         Res::Def(DefKind::Static { .. }, d) => static_text(f, d),
         _ => "?".into(),
     }
+}
+
+/// glam's constants: calls in `rt`, or a unit axis spelled out.
+fn glam_const(f: &Fx, a: &str, b: &str) -> Option<String> {
+    let call = format!("{a}.{}", b.to_lowercase());
+    if f.cx.rt.contains(&call) { return Some(format!("rt.{call}()")); }
+    let n: usize = a.strip_prefix("Vec")?.parse().ok()?;
+    let (sign, axis) = match b.strip_prefix("NEG_") { Some(x) => ("-", x), None => ("", b) };
+    let at = ["X", "Y", "Z", "W"].iter().position(|x| *x == axis).filter(|i| *i < n)?;
+    let xs: Vec<String> = (0..n).map(|i| if i == at { format!("{sign}1.0") } else { "0.0".into() }).collect();
+    Some(format!("rt.{a}.new({})", xs.join(", ")))
 }
 
 fn prec(o: BinOpKind) -> (u8, &'static str) {
@@ -560,6 +572,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
             let ours = matches!(ta.kind(), ty::Adt(x, _) if self.cx.ours(x.did()));
             let va = self.ex(a, false);
             let vb = self.op(b, false);
+            if let Some(m) = self.glam_op(o, ta, tb) { return if m.starts_with('~') { V::atom(format!("{}.{}({})", vb.post(), &m[1..], va.s)) } else { V::atom(format!("{}.{m}({})", va.post(), vb.s)) }; }
             if ours {
                 let mut meth = None;
                 if let Some(d) = d {
@@ -599,6 +612,25 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         V::bin(format!("{} {s} {}", va.at(p), vb.at(p + 1)), p)
     }
 
+    pub fn is_glam(&self, t: Ty<'tcx>) -> bool { matches!(t.peel_refs().kind(), ty::Adt(a, _) if self.cx.tcx.crate_name(a.did().krate).as_str() == "glam") }
+
+    /// The `rt` method behind an operator on glam types; `~` swaps the sides.
+    fn glam_op(&self, o: BinOpKind, ta: Ty<'tcx>, tb: Ty<'tcx>) -> Option<String> {
+        let (ga, gb) = (self.is_glam(ta), self.is_glam(tb));
+        if !ga && !gb { return None; }
+        let n = match o { BinOpKind::Add => "add", BinOpKind::Sub => "sub", BinOpKind::Mul => "mul", BinOpKind::Div => "div", _ => return None };
+        let (own, m) = match (ga, gb) {
+            (true, true) if ta == tb => (ta, n.to_string()),
+            (true, true) => (ta, format!("{n}_{}", self.k_name(tb))),
+            (true, false) => (ta, format!("{n}_f32")),
+            _ if matches!(o, BinOpKind::Add | BinOpKind::Mul) => (tb, format!("{n}_f32")),
+            _ => return None,
+        };
+        let ty::Adt(d, _) = own.kind() else { return None };
+        if !self.cx.rt.contains(&format!("{}.{m}", self.cx.tcx.item_name(d.did()))) { return None; }
+        Some(if ga { m } else { format!("~{m}") })
+    }
+
     fn shift_rhs(&mut self, b: E<'tcx>, ta: Ty<'tcx>, tb: Ty<'tcx>) -> V {
         if is_lit(b) { return self.op(b, true); }
         let v = self.op(b, false);
@@ -632,6 +664,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
             let l = self.lhs(a);
             let n = self.tr.type_dependent_def_id(e.hir_id).map(|d| self.cx.tcx.item_name(d).to_string()).unwrap_or("op".into());
             if matches!(ta.kind(), ty::Adt(x, _) if self.cx.ours(x.did())) { return V::bin(format!("{l}.{n}({})", r.s), 0); }
+            if let Some(m) = self.glam_op(o, ta, tb) { if !computed(&l) { return V::bin(format!("{l} = {}.{m}({})", V::place(l.clone()).post(), r.s), 0); } }
             return self.todo(format!("std operator {n} on {ta}"), e);
         }
         let r = if matches!(o, BinOpKind::Shl | BinOpKind::Shr) { self.shift_rhs(b, ta, tb) } else { self.op(b, true) };
