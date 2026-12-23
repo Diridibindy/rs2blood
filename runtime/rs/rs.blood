@@ -980,3 +980,7 @@ pub fn rs.u8_next_multiple_of(a: u8, b: u8) -> u8 { let r = a % b; if r == 0 { a
 pub fn rs.u16_next_multiple_of(a: u16, b: u16) -> u16 { let r = a % b; if r == 0 { a } else { a + (b - r) } }
 pub fn rs.u32_next_multiple_of(a: u32, b: u32) -> u32 { let r = a % b; if r == 0 { a } else { a + (b - r) } }
 pub fn rs.u64_next_multiple_of(a: u64, b: u64) -> u64 { let r = a % b; if r == 0 { a } else { a + (b - r) } }
+
+/// Values of 128-bit integers are kept in 64 bits; one that does not fit traps.
+pub fn rs.fit_u64(x: i64) -> u64 { if x < 0 { rt.panic("128-bit value out of the kept range") } else { x.to_u64() } }
+pub fn rs.fit_i64(x: u64) -> i64 { if x > 9223372036854775807 { rt.panic("128-bit value out of the kept range") } else { x.to_i64() } }

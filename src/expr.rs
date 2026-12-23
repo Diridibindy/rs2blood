@@ -123,7 +123,15 @@ fn is_lit(e: E<'_>) -> bool {
     match Fx::unblock(e).kind { ExprKind::Lit(_) => true, ExprKind::Unary(UnOp::Neg | UnOp::Not, x) => is_lit(x), ExprKind::Binary(o, a, b) => !o.node.is_comparison() && is_lit(a) && is_lit(b), _ => false }
 }
 
+/// 128-bit integers are kept in 64 bits. Plain arithmetic traps when a result does not fit; what would
+/// lose bits without a trap has to be refused.
+pub fn wide(t: Ty<'_>) -> bool { matches!(t.kind(), ty::Int(ty::IntTy::I128) | ty::Uint(ty::UintTy::U128)) }
+
 pub fn cast(s: &V, from: Ty<'_>, to: Ty<'_>) -> V {
+    if wide(to) && !s.s.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        if matches!(from.kind(), ty::Int(_)) && matches!(to.kind(), ty::Uint(_)) { return V::atom(format!("rs.fit_u64({}.to_i64())", s.post())); }
+        if matches!(from.kind(), ty::Uint(ty::UintTy::U64 | ty::UintTy::Usize | ty::UintTy::U128)) && matches!(to.kind(), ty::Int(_)) { return V::atom(format!("rs.fit_i64({})", s.at(1))); }
+    }
     let (a, b) = (crate::lit::suffix(from), crate::lit::suffix(to));
     if a == b || b.is_empty() { return s.clone(); }
     if matches!(from.kind(), ty::Bool) { return V::bin(format!("if {} {{ 1{b} }} else {{ 0{b} }}", s.at(1)), 0); }
@@ -166,8 +174,8 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         let v = self.ex(e, typed);
         if v.seq == 9 { return format!("rs.opt_slice(mut {})", v.s); }
         if v.seq == 8 { return self.todo("mutable reference in a Result", e).s; }
-        if self.copy(t) || !v.place || t.is_never() { return v.at(1); }
         if matches!(t.kind(), ty::Param(_)) && v.place && v.s.contains(['[', '.']) { return crate::call::own(&v); }
+        if self.copy(t) || !v.place || t.is_never() { return v.at(1); }
         if v.view || self.cx.rust_copy(t, self.env) { return crate::call::own(&v); }
         if self.cx.fn_bound(t, self.owner).is_some() { return v.s; }
         format!("move {}", v.s)
@@ -460,6 +468,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
                 self.deref(v, t, x)
             }
             UnOp::Neg | UnOp::Not => {
+                if matches!(o, UnOp::Not) && wide(self.ety(e)) { return self.todo("128-bit complement", e); }
                 if let Some(d) = self.tr.type_dependent_def_id(e.hir_id) { if !self.ety(x).peel_refs().is_numeric() && !self.ety(x).peel_refs().is_bool() { let v = self.ex(x, false); let n = self.cx.tcx.item_name(d); return V::atom(format!("{}.{n}()", v.post())); } }
                 let v = self.op(x, typed);
                 let s = if o == UnOp::Neg { "-" } else if self.ety(e).is_bool() { "!" } else { "~" };
@@ -471,6 +480,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
     fn seq(&self, t: Ty<'tcx>) -> bool { matches!(self.k(t), K::Vec | K::Slice | K::Array) }
 
     fn binary(&mut self, o: BinOpKind, a: E<'tcx>, b: E<'tcx>, e: E<'tcx>, typed: bool) -> V {
+        if o == BinOpKind::Shl && wide(self.ety(a).peel_refs()) { return self.todo("128-bit shift", e); }
         let (p, s) = prec(o);
         let (ta, tb) = (self.ety(a).peel_refs(), self.ety(b).peel_refs());
         if o.is_comparison() {

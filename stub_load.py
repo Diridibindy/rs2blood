@@ -1,9 +1,10 @@
 """stub_load.py <workspace> <check output>: replaces every generated function body with a
 load-stage error by `rt.todo`, so the checker reaches types. Prints how many it replaced."""
 import re, sys, collections
+every = len(sys.argv) > 3
 ws, out = sys.argv[1], open(sys.argv[2], errors='replace').read()
 hits = collections.defaultdict(dict)
-for m in re.finditer(r'^\[load\] rejected (\w+): (.*?) at ((?:gen|src)/\S+?\.blood):(\d+):\d+$', out, re.M):
+for m in re.finditer((r'^\[\w+\]' if every else r'^\[load\]') + r' (?:rejected|unsupported) (\w+): (.*?) at ((?:gen|src)/\S+?\.blood):(\d+):\d+(?: \(expr \d+\))?$', out, re.M):
     hits[m.group(3)].setdefault(int(m.group(4)), f'{m.group(1)}: {m.group(2)[:90]}')
 def depth(l):
     # Net braces outside strings and character literals.
@@ -28,7 +29,7 @@ for f, errs in hits.items():
         sig = ls[i]
         cut = re.search(r' \{( |$)(?!\s*std\.sys)', re.sub(r'needs \{[^}]*\}|fails \{[^}]*\}', lambda m: '#' * len(m.group(0)), sig))
         if not cut: continue
-        body = ' { rt.todo("load: %s") }' % re.sub(r'[^\w .:,()-]', '', msg)
+        body = ' { rt.todo("stubbed: %s") }' % re.sub(r'[^\w .:,()-]', '', msg)
         if one: ls[i] = sig[:cut.start()] + body
         else:
             d, j = depth(ls[i]), i

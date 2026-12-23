@@ -144,7 +144,9 @@ impl<'tcx> Cx<'tcx> {
         let s = self.ty(u, env);
         *self.cur_ns.borrow_mut() = ns;
         let mut n = String::from("rc_");
-        for c in s.chars() { if c.is_alphanumeric() { n.push(c) } else if !n.ends_with('_') { n.push('_') } }
+        // Crates named by a `prefix*` pattern leave the prefix out.
+        let s2 = self.workspace_crates.iter().filter_map(|p| p.strip_suffix('*')).find_map(|p| s.strip_prefix(p)).unwrap_or(&s);
+        for c in s2.chars() { if c.is_alphanumeric() { n.push(c) } else if !n.ends_with('_') { n.push('_') } }
         let n = crate::cx::cap_ident(n.trim_end_matches('_'));
         // Closures and type parameters have no arena of their own.
         let open = u.walk().any(|a| a.as_type().is_some_and(|t| matches!(t.kind(), ty::Param(_) | ty::FnPtr(..)) || matches!(t.kind(), ty::Dynamic(p, _) if p.principal_def_id().is_none_or(|d| !self.ours(d)))));

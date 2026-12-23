@@ -81,12 +81,15 @@ impl<'tcx> Call<'tcx> {
     fn r(&self) -> E<'tcx> { self.recv.unwrap_or_else(|| &self.args[0]) }
 }
 
+fn c128(inputs: &[Ty<'_>], out: Ty<'_>) -> bool { inputs.iter().any(|t| crate::expr::wide(t.peel_refs())) || crate::expr::wide(out) }
+
 pub fn call<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>, d: DefId, k: &str, recv: Option<E<'tcx>>, args: &'tcx [hir::Expr<'tcx>], typed: bool) -> V {
     let unused = std::mem::take(&mut f.unused);
     let tcx = f.cx.tcx;
     let inputs: Vec<Ty<'tcx>> = f.cx.sig(d).inputs().to_vec();
     // `Trait::method(x, ..)` reads like `x.method(..)`.
     let (recv, args) = if recv.is_none() && !args.is_empty() && (tcx.trait_of_assoc(d).is_some() && tcx.associated_item(d).is_method() || tcx.inherent_impl_of_assoc(d).is_some() && tcx.associated_item(d).is_method()) { (Some(&args[0]), &args[1..]) } else { (recv, args) };
+    if c128(&inputs, f.ety(e)) && ["wrapping_", "overflowing_", "saturating_", "checked_", "carrying_", "widening_", "leading_", "count_zeros", "swap_bytes", "reverse_bits", "rotate_", "_bytes", "isqrt"].iter().any(|m| k.contains(m)) { return f.todo(&format!("128-bit {}", k.rsplit("::").next().unwrap()), e); }
     let c = Call { d, recv, args, inputs, e, typed };
     let k = canon(k);
     let t = f.ety(e);

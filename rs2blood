@@ -211,6 +211,14 @@ PY
                 [[ "$(python3 "$HERE/stub_load.py" "$out_dir" "$out_dir/check.out" 2>> "$out_dir/stubbed.tsv")" == "0" ]] && break
             done
         fi
+        # STUB=2: also every definition a later stage refuses, until the rest is accepted. first.out keeps the first full answer.
+        if [[ "${STUB:-}" == 2 ]]; then
+            for i in $(seq 12); do
+                "$BLOOD" check --all-errors . > "$out_dir/check.out" 2>&1 || true
+                [[ $i == 1 ]] && cp "$out_dir/check.out" "$out_dir/first.out"
+                [[ "$(python3 "$HERE/stub_load.py" "$out_dir" "$out_dir/check.out" every 2>> "$out_dir/stubbed.tsv")" == "0" ]] && break
+            done
+        fi
         exec "$BLOOD" "${verb[@]}" .
         ;;
 

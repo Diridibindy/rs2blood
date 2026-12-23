@@ -56,7 +56,7 @@ cp examples/algorithms_test.blood /tmp/algo-port/gen/
   --ours "my_*"
 ```
 
-Pass `STUB=1` to `./rs2blood check` to automatically replace load-stage failing function bodies with `rt.todo(...)` via `stub_load.py` so you can inspect downstream type/borrow errors across the rest of the crate.
+Pass `STUB=1` to `./rs2blood check` to automatically replace load-stage failing function bodies with `rt.todo(...)` via `stub_load.py` so you can inspect downstream type/borrow errors across the rest of the crate. `STUB=2` goes on with every definition a later stage refuses, so the remainder checks and runs; `stubbed.tsv` lists what was replaced and `first.out` holds the first full list of refusals.
 
 ### Environment variables
 
@@ -84,7 +84,7 @@ This is an actively developed transpiler — please expect sharp edges on arbitr
 
 - **Not drop-in 100% automatic on arbitrary crates:** Because `rs2blood` emits 100% of a crate (rather than skipping unsupported functions), large external crates typically clear `[load]` cleanly but still have `[check]` / `[access]` errors or `rt.todo` gaps that require iterative translator fixes or hand overrides.
 - **Polymorphic associated types & generic traits:** Concrete call sites on local traits with associated types or generic parameters are monomorphized automatically, while uninstantiated polymorphic definitions (and cross-crate generic traits) still fall back to `rt.Opaque` or `[check]` errors.
-- **`unsafe`, raw pointers, `MaybeUninit`, `u128`/`i128`:** Raw pointer arithmetic, `MaybeUninit`, inline assembly, and true 128-bit arithmetic emit `rt.todo` stubs (`u128`/`i128` map to `u64`/`i64`, so wide 64×64→128 shifts/multiplies are not yet supported).
+- **`unsafe`, raw pointers, `MaybeUninit`, `u128`/`i128`:** Raw pointer arithmetic, `MaybeUninit`, inline assembly, and true 128-bit arithmetic emit `rt.todo` stubs (`u128`/`i128` values are kept in 64 bits: arithmetic and conversions that do not fit trap, shifts and wrapping operations are gaps).
 - **Complex borrows & trait features:** Returning references to struct fields, `Rc<T>` → `Rc<dyn Trait>` coercion, `dyn Any` downcasting, trait methods with their own type parameters called through a trait, blanket impls, and `serde` derives remain incomplete and emit `rt.todo` gaps.
 - **External crate APIs:** Calls into third-party Rust crates without a Blood runtime shim emit `rt.todo("std: ...")` and are tallied in `wants.tsv`.
 - **No automatic equivalence proof:** Passing `blood check` verifies type/borrow safety, not behavioral equivalence. Always run differential tests against the original Rust implementation (especially around integer overflow, floating-point edge cases, and drop/cleanup semantics).

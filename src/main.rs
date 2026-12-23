@@ -133,7 +133,8 @@ impl Callbacks for Tr {
         }
         std::fs::write(dir.join("arenas.tsv"), cx.arenas.borrow().iter().map(|(a, b)| format!("{a}\t{b}\n")).collect::<String>()).unwrap();
         std::fs::write(dir.join("dyn.tsv"), cx.dyns.borrow().iter().map(|r| if r.starts_with("sig") { format!("sig{}\n", &r[6..]) } else { format!("{r}\n") }).collect::<String>()).unwrap();
-        for e in std::fs::read_dir(&hand_dir).into_iter().flatten().flatten() {
+        let same = hand_dir.canonicalize().ok() == self.out.join("_hand").canonicalize().ok();
+        for e in std::fs::read_dir(&hand_dir).into_iter().flatten().flatten().filter(|_| !same) {
             let to = self.out.join("_hand").join(e.file_name());
             let _ = std::fs::remove_dir_all(&to);
             std::fs::create_dir_all(&to).unwrap();
