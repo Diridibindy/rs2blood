@@ -175,13 +175,15 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
             }
         }
         // Empty values the code (or a later crate) leaves behind, until no new type turns up.
-        let mut done = HashSet::new();
+        let (mut done, mut named) = (HashSet::new(), HashSet::new());
         loop {
             let want: Vec<LocalDefId> = ids.iter().copied().filter(|i| matches!(tcx.def_kind(*i), DefKind::Struct | DefKind::Enum) && !done.contains(i)).filter(|i| { let (ns, n) = self.cx.name(i.to_def_id()); self.cx.holes.borrow().contains(&format!("{ns}.{n}")) }).collect();
             if want.is_empty() { break; }
             for i in want {
                 done.insert(i);
                 let (ns, n) = self.cx.name(i.to_def_id());
+                // Two types written inside functions can share a name.
+                if !named.insert(format!("{ns}.{n}")) { continue; }
                 *self.cx.cur_ns.borrow_mut() = ns.clone();
                 if n.contains("InternalBitFlags") { continue; }
                 let s = self.cx.hole_fn(i.to_def_id()).unwrap_or_else(|| { self.set_fn(i.to_def_id()); let r = self.cx.gap("type without an empty value", tcx.def_span(i)); format!("fn {n}.hole() -> {n} {{ rt.todo({}) }}", crate::lit::str_lit(&r)) });
