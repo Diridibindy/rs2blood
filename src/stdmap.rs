@@ -128,6 +128,8 @@ pub fn call<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>, d: DefId, k: &str, recv: Opt
         if let Some(r) = recv { vs[0] = V::atom(crate::call::recv_text(f, r, c.inputs[0])); if vs[0].s.contains(' ') && !vs[0].s.ends_with(')') { vs[0].p = 0; } }
         for i in 0..args.len() { let v = c.arg(f, i); vs.push(v); }
         if fl == "i" { f.cx.io_used.set(true); }
+        // Read through a writable view of a map's values, a list has to say that it is only looked at.
+        if tpl.starts_with("rs.") && !tpl.contains("mut $0") && vs[0].s.starts_with("vals_t") && vs[0].s.ends_with(']') && recv.is_some_and(|r| f.k(f.aty(r).peel_refs()) == K::Vec || f.k(f.ety(r)) == K::Vec) { vs[0] = V::atom(format!("{}.view_of()", vs[0].s)); }
         let s = fill(tpl, &vs);
         // An empty container needs its type when nothing else says it.
         let s = if !typed && (s == "[]" || s.ends_with(".new()")) { let ts = f.ty(t); if s == "[]" { format!("{ts}.new()") } else { format!("{ts}.new()") } } else { s };
@@ -503,6 +505,10 @@ fn special<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, c: &Call<'tcx>, k: &str, unused: bool
             let cp = payload(t, 0).is_some_and(|p| f.copy(p.peel_refs()));
             if h == "VecDeque" { let i = if m == "get" { f.op(&args[0], true).s } else { String::new() }; let s = format!("{}.{m}({i})", v.post()); return Some(if cp { V::atom(format!("rs.copied({s})")) } else { V::atom(s).viewed() }); }
             let i = if m == "get" { format!(", {}", f.op(&args[0], true).s) } else { String::new() };
+            // A list of views answers its elements, not views of them.
+            if !cp && payload(t, 0).is_some_and(|p| matches!(p.kind(), ty::Ref(_, u, _) if matches!(u.kind(), ty::Ref(_, u, m) if !m.is_mut() && f.k(u) != K::Str && !matches!(u.kind(), ty::Slice(_))))) {
+                if v.place { let i = match m { "get" => i.clone(), "first" => ", 0".into(), _ => format!(", {}.len() - 1", v.s) }; return Some(V::atom(format!("rs.get_v({}{i})", v.s)).viewed()); }
+            }
             return Some(V { view: !cp, ..V::atom(format!("rs.{m}{}({}{i})", if cp { "_c" } else { "" }, v.s)) });
         }
         "slice::get_unchecked" | "slice::get_unchecked_mut" => {

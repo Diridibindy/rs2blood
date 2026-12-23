@@ -20,6 +20,7 @@ pub fn rs.reverse(a: Ordering) -> Ordering { match a { .Less => .Greater, .Equal
 
 pub fn rs.get<T>(xs: [T], i: u64) -> Option<view T> { if i < xs.len() { let x: view T = xs[i]; .Some(x) } else { .None } }
 pub fn rs.get_c<T: std.Copy>(xs: [T], i: u64) -> Option<T> { if i < xs.len() { .Some(xs[i]) } else { .None } }
+pub fn rs.get_v<T>(xs: Vec<view T>, i: u64) -> Option<view T> { if i < xs.len() { let x: view T = xs[i]; .Some(x) } else { .None } }
 pub fn rs.first<T>(xs: [T]) -> Option<view T> { rs.get(xs, 0) }
 pub fn rs.first_c<T: std.Copy>(xs: [T]) -> Option<T> { rs.get_c(xs, 0) }
 pub fn rs.last<T>(xs: [T]) -> Option<view T> { if xs.len() == 0 { return .None }; rs.get(xs, xs.len() - 1) }

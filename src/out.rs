@@ -25,7 +25,30 @@ pub fn depth(l: &str) -> i32 {
     d
 }
 
+/// `5.to_u64()` and `(5).to_u64()` as `5u64`.
+fn literals(s: &str) -> String {
+    let (mut out, mut rest) = (String::with_capacity(s.len()), s);
+    while let Some(i) = rest.find(".to_") {
+        let (a, b) = rest.split_at(i);
+        let ty = b[4..].split("()").next().unwrap_or("");
+        out.push_str(a);
+        let n = if a.ends_with(')') { a[..a.len() - 1].rfind('(').map(|j| (&a[j + 1..a.len() - 1], a.len() - j, &a[..j])) } else { let k = a.trim_end_matches(|c: char| c.is_ascii_digit()).len(); Some((&a[k..], a.len() - k, &a[..k])) };
+        match n {
+            Some((d, cut, before)) if !d.is_empty() && d.len() < 5 && d.chars().all(|c| c.is_ascii_digit()) && matches!(ty, "u64" | "i64" | "u32" | "i32") && !before.ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '.' || c == '>') => {
+                out.truncate(out.len() - cut);
+                out.push_str(d);
+                out.push_str(ty);
+                rest = &b[4 + ty.len() + 2..];
+            }
+            _ => { out.push_str(".to_"); rest = &b[4..]; }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 pub fn indent(src: &str) -> String {
+    let src = &literals(src);
     let mut o = String::new();
     let mut d = 0i32;
     let mut ds: Vec<i32> = vec![];
