@@ -1,0 +1,95 @@
+# rs2blood
+
+An experimental **Rust → [Blood](https://blood-lang.org/)** transpiler built directly on `rustc`'s compiler internals (`rustc_driver`, `TyCtxt`, and typed, macro-expanded HIR), paired with a self-contained pure Blood runtime (`runtime/rt` and `runtime/rs`).
+
+Instead of parsing syntax with regexes or Tree-sitter, `rs2blood` runs as a `rustc` driver (or `RUSTC_WORKSPACE_WRAPPER` under Cargo) after Rust type checking and macro expansion. It emits complete Blood packages per crate, replacing only unsupported sub-expressions with loud, typed `rt.todo("reason")` stubs and recording every gap in `gaps.tsv`.
+
+> **Status: Work in progress.** `rs2blood` can already translate large, real Rust modules (generics, sorting/graph/string algorithms, iterator pipelines, `Result`, `Cell`, `dyn Trait`) into native Blood that compiles and passes tests, as well as multi-crate Cargo workspaces. However, arbitrary external crates will generally still hit load/typecheck errors or `rt.todo` gaps — see [Current limits](#current-limits) below.
+
+## What it translates
+
+- **Types & items:** structs, tagged enums, tuples, arrays, slices, generics, inherent impls, traits, constants, and module hierarchies mapped to dotted Blood namespaces.
+- **Borrowing & mutation:** `&T` / `&mut T` / owned parameters (`view` / `mut` / `move`), `&mut T` place lending/checkout (`src/lend.rs`), and whole-call-graph interior-mutability propagation (`Cell`, `RefCell`, `Mutex`, `RwLock`, `OnceLock`, `Atomic*` → `mut` parameters in `src/shared.rs`).
+- **Shared state & globals:** `Rc<RefCell<T>>` / `Arc` lowered to generational `rt.Arena<T>` + `rt.Handle<T>` inside a passed `mut cx: rs.Cx`; mutable `static` and `thread_local!` items collected into per-module `Globals` structs in `Cx`.
+- **Trait objects (`dyn Trait`):** workspace-wide closed enum generation (`gen/_dyn/`) with `match` dispatch and downcasting (`src/dyns.rs`), plus generic lowering for non-escaping `&dyn Trait` parameters.
+- **Iterators & patterns:** iterator chains (`map`, `filter`, `filter_map`, `flat_map`, `enumerate`, `skip`, `step_by`, `zip`, `rev`, `fold`, `sum`, `collect`, etc.) fused into imperative loops (`src/iter.rs`); destructuring patterns, guards, slice patterns, and mutating enum-payload matches (`src/pat.rs`).
+- **Effects & errors:** call-graph I/O effect inference (`needs { std.sys.Host }`), `Result`/`?`, and Blood `fails { E }` support.
+- **Stdlib & expanded macros:** stdlib method mapping (`src/stdmap.rs`, `runtime/rs/`) and lowered macro decoding (`format_args!`, assertions, panics, `vec!`, logging in `src/macros.rs`).
+- **Multi-crate Cargo workspaces:** cross-crate metadata (`facts.tsv`, `needs.tsv`, `dyn.tsv`, `arenas.tsv`, `holes.tsv`), per-crate `gaps.tsv` accounting, and optional per-item hand overrides.
+
+## Prerequisites
+
+- **Rust nightly** with the `rustc-dev` component (tested on `rustc 1.103.0-nightly`, 2026-12-22):
+  ```sh
+  rustup toolchain install nightly --component rustc-dev,llvm-tools-preview
+  ```
+- **Blood compiler** (`blood` 0.0.19 / 0.0.20) on `PATH` or at `~/.blood/bin/blood`.
+- Python 3.11+ (used by the CLI wrapper for `Cargo.toml` parsing and optional `stub_load.py`).
+
+## Quick start
+
+### 1. Run the bundled runtime tests
+
+```sh
+./rs2blood test-rt
+```
+
+### 2. Translate and run a standalone Rust file
+
+```sh
+./rs2blood file examples/algorithms.rs /tmp/algo-port
+cp examples/algorithms_test.blood /tmp/algo-port/gen/
+./rs2blood check /tmp/algo-port -- test
+```
+
+### 3. Translate a Cargo crate or multi-crate workspace
+
+```sh
+# Single library crate (reads crate name from Cargo.toml):
+./rs2blood cargo /path/to/crate/Cargo.toml /tmp/crate-port
+./rs2blood check /tmp/crate-port
+
+# Multi-crate workspace (translate selected crates and treat peers as workspace crates):
+./rs2blood cargo /path/to/workspace/Cargo.toml /tmp/ws-port \
+  --crates my_core,my_engine \
+  --ours "my_*"
+```
+
+Pass `STUB=1` to `./rs2blood check` to automatically replace load-stage failing function bodies with `rt.todo(...)` via `stub_load.py` so you can inspect downstream type/borrow errors across the rest of the crate.
+
+### Environment variables
+
+| Variable | Purpose |
+| --- | --- |
+| `RS2BLOOD_TOOLCHAIN` | `rustup` nightly channel name (default: `nightly`) |
+| `RS2BLOOD_TOOLCHAIN_DIR` | Explicit path to a nightly `rustc` sysroot (overrides `rustup`) |
+| `RS2BLOOD_CRATES` | Comma-separated crate names or `prefix*` patterns to translate |
+| `RS2BLOOD_OURS` | Comma-separated workspace peer crate patterns treated as translated crates |
+| `RS2BLOOD_OUT` | Output `gen/` directory (when invoking `target/rs2blood` directly) |
+| `RS2BLOOD_TRACE=1` | Print internal translator panic traces |
+
+## Repository layout
+
+- `src/` — `rustc_driver` translator (~6,700 LOC across 18 modules).
+- `runtime/rt/` — self-contained pure Blood runtime (`Arena`/`Handle`, math, formatting, text, `glam`, `rt.todo`/`rt.panic`) + unit tests.
+- `runtime/rs/` — `rs` namespace glue (`rs.blood`, `io.blood`) backing translated stdlib/I/O calls.
+- `rs2blood` — CLI wrapper for `build`, `file`, `cargo`, `check`, and `test-rt`.
+- `stub_load.py` — helper for isolating load-stage errors during large migrations.
+- `examples/` — self-contained Rust showcase (`algorithms.rs`) and Blood test suite (`algorithms_test.blood`).
+
+## Current limits
+
+This is an early, actively developed transpiler — please expect sharp edges on arbitrary crates:
+
+- **Not drop-in 100% automatic on arbitrary crates:** Because `rs2blood` emits 100% of a crate (rather than skipping unsupported functions), external crates typically hit `[load]` or `[check]` errors out of the box and require iterative translator fixes or hand overrides.
+- **Overloaded trait impl name collisions:** Multiple impls of the same trait on one type (e.g., `From<&[u8]>` vs `From<&[u16]>`, `IntoIterator` on `T` vs `&T`, generic `Libm<f32>` vs `Libm<f64>`) can currently emit duplicate Blood method names.
+- **Const generics:** Certain higher-ranked / unnormalized const-generic bounds can panic the driver (`!BoundConst` in `ParamEnv`, e.g., on `itertools`).
+- **`unsafe`, raw pointers, `MaybeUninit`, `u128`/`i128`:** Raw pointer arithmetic, `MaybeUninit`, `ptr::read_volatile`, and 128-bit integer literals emit `rt.todo` stubs or fail load checks.
+- **Complex borrows & trait features:** Returning references to struct fields, `Rc<T>` → `Rc<dyn Trait>` coercion, `dyn Any` downcasting, trait methods with their own type parameters called through a trait, associated types in impls, and `serde` derives remain incomplete and emit `rt.todo` gaps.
+- **External crate APIs:** Calls into third-party Rust crates without a Blood runtime shim emit `rt.todo("std: ...")` and are tallied in `wants.tsv`.
+- **No automatic equivalence proof:** Passing `blood check` verifies type/borrow safety, not behavioral equivalence. Always run differential tests against the original Rust implementation (especially around integer overflow, floating-point edge cases, and drop/cleanup semantics).
+- **Pinned to `rustc_private`:** Because `rs2blood` links against `rustc` internals, newer Rust nightlies may occasionally require small API adjustments in `src/`.
+
+## License
+
+Licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** — see [LICENSE](LICENSE). Attribution is required, and any modified or derived work (including versions made available over a network) must be distributed under the same license with source available.

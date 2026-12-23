@@ -1,0 +1,129 @@
+//! Places behind `&mut T` results: Blood has no mutable references as values, so a lookup becomes
+//! an index test plus the element's own place.
+use crate::fx::{Fx, E, V};
+use crate::pat::{stable, strip, Slot, Test};
+use crate::types::K;
+use rustc_hir as hir;
+use rustc_hir::ExprKind;
+use rustc_middle::ty;
+
+fn method<'tcx>(f: &Fx<'_, 'tcx>, e: E<'tcx>) -> Option<(String, E<'tcx>, &'tcx [hir::Expr<'tcx>])> {
+    if let ExprKind::MethodCall(_, r, args, _) = e.kind { let d = f.tr.type_dependent_def_id(e.hir_id)?; return Some((f.cx.short(d), r, args)); }
+    None
+}
+
+pub fn opt_mut<'tcx>(f: &Fx<'_, 'tcx>, e: E<'tcx>) -> bool {
+    let t = f.ety(e);
+    matches!(t.kind(), ty::Adt(_, a) if f.cx.kind(t) == K::Opt && a.types().nth(0).unwrap().ref_mutability().is_some_and(|m| m.is_mut()))
+}
+
+/// Whether `slot` can handle `e`; emits nothing.
+pub fn slot_probe<'tcx>(f: &Fx<'_, 'tcx>, e: E<'tcx>) -> bool {
+    let e = Fx::unblock(e);
+    if !opt_mut(f, e) { return false; }
+    if f.cx.ours_call(f.tr, e) { return true; }
+    if method(f, e).is_some_and(|m| m.0.ends_with("::downcast_mut")) { return true; }
+    let Some((n, r, _)) = method(f, e) else { return false };
+    let k = f.k(f.ety(r));
+    match n.as_str() {
+        "slice::get_mut" | "VecDeque::get_mut" | "HashMap::get_mut" | "IndexMap::get_mut" | "slice::last_mut" | "slice::first_mut" => true,
+        "Iterator::find" => method(f, r).is_some_and(|m| m.0 == "slice::iter_mut"),
+        "Option::as_deref_mut" | "Option::as_mut" => false,
+        _ => { let _ = k; false }
+    }
+}
+
+pub fn slot<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>) -> Option<Slot> {
+    let e = Fx::unblock(e);
+    if !slot_probe(f, e) { return None; }
+    if f.cx.ours_call(f.tr, e) || method(f, e).is_some_and(|m| m.0.ends_with("::downcast_mut")) {
+        let v = f.ex(e, false);
+        if v.seq == 9 { return Some(Slot { test: Test::Bool(format!("{}.len() > 0", v.s)), pre: vec![], place: format!("{}[0]", v.s), seq: 1 }); }
+        let s = f.t("slot");
+        return Some(Slot { test: Test::Some(v.at(5), s.clone()), pre: vec![], place: format!("{s}[0]"), seq: 3 });
+    }
+    let (n, r, args) = method(f, e)?;
+    let seq = elem_seq(f, r);
+    let v = if n == "Iterator::find" { String::new() } else { base(f, r) };
+    Some(match n.as_str() {
+        "slice::get_mut" | "VecDeque::get_mut" => {
+            let i = f.op(&args[0], true);
+            let n = f.t("at");
+            Slot { test: Test::Some(format!("rs.index({}, {v}.len())", i.s), n.clone()), pre: vec![], place: format!("{v}[{n}]"), seq }
+        }
+        "slice::last_mut" => Slot { test: Test::Bool(format!("{v}.len() > 0")), pre: vec![], place: format!("{v}[{v}.len() - 1]"), seq },
+        "slice::first_mut" => Slot { test: Test::Bool(format!("{v}.len() > 0")), pre: vec![], place: format!("{v}[0]"), seq },
+        "HashMap::get_mut" | "IndexMap::get_mut" => {
+            let k = crate::call::arg_ref(f, &args[0]);
+            let (n, s) = (f.t("at"), f.t("vals"));
+            Slot { test: Test::Some(format!("{v}.index_of_opt({k})"), n.clone()), pre: vec![format!("let {s} = {v}.values_view_mut()")], place: format!("{s}[{n}]"), seq: 2 }
+        }
+        "Iterator::find" => {
+            let v = base(f, method(f, r)?.1);
+            let i = f.t("i");
+            let hit = f.t("hit");
+            let ExprKind::Closure(c) = Fx::unblock(&args[0]).kind else { return None };
+            let mut b = f.body(|f| { let v = crate::call::apply(f, c, vec![V::place(format!("{v}[{i}]"))]); f.emit(format!("if {} {{\n{hit} = .Some({i})\nbreak\n}}", v.at(1))); });
+            b = format!("{{\nlet {hit}: Option<u64> = .None\nfor {i} in 0..{v}.len() {{\n{b}\n}}\n{hit}\n}}");
+            let n = f.t("at");
+            Slot { test: Test::Some(format!("({b})"), n.clone()), pre: vec![], place: format!("{v}[{n}]"), seq }
+        }
+        _ => return None,
+    })
+}
+
+/// The receiver as a place that can be named again.
+pub fn base<'tcx>(f: &mut Fx<'_, 'tcx>, r: E<'tcx>) -> String {
+    let r = strip(f, r);
+    if let Some(p) = place_mut(f, r) { return p; }
+    let v = f.ex(r, false);
+    if v.place { let v = stable(f, v); return crate::facts::writable(&v.s); }
+    let n = f.t("s");
+    f.emit(format!("let {n} = {}", v.at(1)));
+    if !matches!(f.ety(r).peel_refs().kind(), ty::Slice(_)) && f.ety(r).ref_mutability().is_some_and(|m| m.is_mut()) { return format!("{n}[0]"); }
+    n
+}
+
+/// How an element of `r` is reached: 1 through a `Vec`, 2 through a slice or array.
+pub fn elem_seq<'tcx>(f: &Fx<'_, 'tcx>, r: E<'tcx>) -> u8 {
+    let mut r = strip(f, r);
+    if let Some(("slice::iter_mut", x)) = method(f, r).as_ref().map(|m| (m.0.as_str(), m.1)) { r = strip(f, x); }
+    match f.k(f.ety(r)) { K::Vec if f.ty(f.ety(r).peel_refs()).starts_with("Vec<") => 1, K::Slice | K::Array => 2, _ => 0 }
+}
+
+/// `e: &mut T` from a lookup, as a place. Emits what it needs first.
+pub fn place_mut<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>) -> Option<String> { place_v(f, e).map(|v| v.s) }
+
+pub fn place_v<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>) -> Option<V> {
+    let e = strip(f, e);
+    let (n, r, args) = method(f, e)?;
+    match n.as_str() {
+        "Option::unwrap" | "Option::expect" if slot_probe(f, r) => {
+            let sl = slot(f, r)?;
+            if let Test::Some(x, i) = sl.test { f.emit(format!("let {i} = rs.some({x})")); }
+            f.lines.extend(sl.pre);
+            Some(V { seq: sl.seq, ..V::place(sl.place) })
+        }
+        "Entry::or_insert" | "Entry::or_insert_with" | "Entry::or_default" => {
+            let (m, mr, margs) = method(f, r)?;
+            if !m.ends_with("::entry") || f.k(f.ety(mr)) != K::Map { return None; }
+            let v = base(f, mr);
+            let k = f.val(&margs[0], true);
+            let (at, s) = (f.t("at"), f.t("vals"));
+            match (n.as_str(), args) {
+                ("Entry::or_insert", [d]) => { let d = f.nested(|f| V::bin(f.val(d, true), 1)); f.emit(format!("let {at} = {v}.ensure({k}, {})", d.s)); }
+                ("Entry::or_default", _) => f.emit(format!("let {at} = {v}.ensure_default({k})")),
+                (_, [d]) => {
+                    let kn = f.t("key");
+                    f.emit(format!("let {kn} = {k}"));
+                    let mk = match Fx::unblock(d).kind { ExprKind::Closure(c) => f.nested(|f| crate::call::apply(f, c, vec![])).s, _ => format!("{}()", f.ex(d, true).s) };
+                    f.emit(format!("if !{v}.contains({kn}) {{\nlet fresh = {mk}\n{v}.insert({kn}.clone(), move fresh)\n}}\nlet {at} = rs.some({v}.index_of_opt({kn}))"));
+                }
+                _ => return None,
+            }
+            f.emit(format!("let {s} = {v}.values_view_mut()"));
+            Some(V { seq: 2, ..V::place(format!("{s}[{at}]")) })
+        }
+        _ => None,
+    }
+}

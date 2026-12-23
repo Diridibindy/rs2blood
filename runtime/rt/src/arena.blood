@@ -1,0 +1,171 @@
+namespace rt
+
+/// The replacement for `Rc<RefCell<T>>`: a plain 8-byte value naming one slot of an `Arena<T>`.
+/// `==` on handles is `Rc::ptr_eq`. Generation 0 is never issued, so `Handle.dangling()` is a
+/// safe `Weak::new()`.
+@derive(Copy, Eq, Ord, Hash)
+pub struct Handle<T> {
+    pub index: u32
+    pub gen: u32
+}
+
+pub fn Handle.dangling<T>() -> Handle<T> { Handle { index: 0, gen: 0 } }
+
+/// Handle bits in one integer, for hash keys and Lua identity.
+@inline
+pub fn Handle.bits<T>(h: Handle<T>) -> u64 { (h.gen.to_u64() << 32) | h.index.to_u64() }
+
+/// Owns every `T` that Rust shared through `Rc<RefCell<T>>`.
+///
+/// Each value sits alone in a one-element `Vec` (`v[i][0]`), so checking it out with `take` moves
+/// 24 bytes however large `T` is, and pushing to the arena never moves a live value. A slot whose
+/// `Vec` is empty while its generation still matches is checked out; reading it then traps
+/// `bounds_check`, where Rust panicked with `BorrowMutError`.
+///
+/// `v` is public because only a place expression can be written through:
+/// `cx.cells.v[cx.cells.ix(h)][0].count += 1`.
+pub struct Arena<T> {
+    pub v: Vec<Vec<T>>
+    pub gens: Vec<u32>
+    refs: Vec<u32>
+    free: Vec<u32>
+    live: u64
+}
+
+pub fn Arena.new<T>() -> Arena<T> {
+    Arena { v: [], gens: [], refs: [], free: [], live: 0 }
+}
+
+/// `Rc::new(RefCell::new(value))`, with a reference count of one.
+pub fn Arena.insert<T>(mut a: Arena<T>, move value: T) -> Handle<T> {
+    let h = a.reserve_slot()
+    a.v[h.index.to_u64()].push(move value)
+    h
+}
+
+/// `Rc::new_cyclic`: a handle whose value is supplied later with `fill`. Until then it behaves
+/// as checked out.
+pub fn Arena.reserve_slot<T>(mut a: Arena<T>) -> Handle<T> {
+    a.live += 1
+    if a.free.try_pop() is .Some(i) {
+        a.refs[i.to_u64()] = 1
+        return Handle { index: i, gen: a.gens[i.to_u64()] }
+    }
+    let i = a.v.len()
+    assert i < 0xffff_ffff
+    a.v.push(Vec.with_capacity(1))
+    a.gens.push(1)
+    a.refs.push(1)
+    Handle { index: i.to_u32(), gen: 1 }
+}
+
+pub fn Arena.fill<T>(mut a: Arena<T>, h: Handle<T>, move value: T) {
+    let i = a.ix(h)
+    assert a.v[i].len() == 0
+    a.v[i].push(move value)
+}
+
+/// The slot number of a live handle; traps on a stale one.
+@inline
+pub fn Arena.ix<T>(a: Arena<T>, h: Handle<T>) -> u64 {
+    let i = h.index.to_u64()
+    assert a.gens[i] == h.gen
+    i
+}
+
+/// `rc.borrow()`: a read-only view, valid until the arena is next written.
+@inline
+pub fn Arena.at<T>(a: Arena<T>, h: Handle<T>) -> view T from { a } {
+    let slot = a.v[a.ix(h)]
+    slot[0]
+}
+
+/// `weak.upgrade().is_some()`.
+@inline
+pub fn Arena.is_alive<T>(a: Arena<T>, h: Handle<T>) -> bool {
+    let i = h.index.to_u64()
+    i < a.gens.len() && a.gens[i] == h.gen
+}
+
+/// `rc.try_borrow().is_ok()`: alive and not checked out.
+@inline
+pub fn Arena.is_free<T>(a: Arena<T>, h: Handle<T>) -> bool {
+    a.is_alive(h) && a.v[h.index.to_u64()].len() == 1
+}
+
+/// `rc.borrow_mut()` for a body that also needs the context: moves the value's box out. Use it
+/// as `me[0]`, then return it with `put`. Traps when it is already out.
+@inline
+pub fn Arena.take<T>(mut a: Arena<T>, h: Handle<T>) -> Vec<T> {
+    let i = a.ix(h)
+    assert a.v[i].len() == 1
+    let last = a.v.len()
+    a.v.push([])
+    a.v.swap(i, last)
+    let .Some(value) = a.v.try_pop() else { return [] }
+    value
+}
+
+/// `rc.try_borrow().ok()`: `.None` while the value is checked out.
+@inline
+pub fn Arena.try_at<T>(a: Arena<T>, h: Handle<T>) -> Option<view T> from { a } {
+    if !a.is_free(h) { return .None }
+    let slot = a.v[a.ix(h)]
+    .Some(slot[0])
+}
+
+/// `rc.try_borrow_mut().ok()`; give the value back with `put`.
+@inline
+pub fn Arena.try_take<T>(mut a: Arena<T>, h: Handle<T>) -> Option<Vec<T>> {
+    if a.is_free(h) { .Some(a.take(h)) } else { .None }
+}
+
+/// Ends a `take`. A value whose slot was removed meanwhile is dropped, as Rust drops the last
+/// `Rc` at the end of the borrow.
+@inline
+pub fn Arena.put<T>(mut a: Arena<T>, h: Handle<T>, move value: Vec<T>) {
+    if a.is_alive(h) {
+        a.v[h.index.to_u64()] = move value
+    }
+}
+
+/// Frees the slot at once, whatever its count. `.None` when the handle is stale or the value is
+/// checked out (its `put` then drops it).
+pub fn Arena.remove<T>(mut a: Arena<T>, h: Handle<T>) -> Option<T> {
+    if !a.is_alive(h) { return .None }
+    let i = h.index.to_u64()
+    let value = a.v[i].try_pop()
+    let g = a.gens[i].wrapping_add(1)
+    a.gens[i] = if g == 0 { 1 } else { g }
+    a.free.push(h.index)
+    a.live -= 1
+    value
+}
+
+/// `Rc::clone`, for the types whose lifetime really depends on the count (see README).
+@inline
+pub fn Arena.retain<T>(mut a: Arena<T>, h: Handle<T>) -> Handle<T> {
+    a.refs[a.ix(h)] += 1
+    h
+}
+
+/// Drops one `Rc`; returns the value when it was the last.
+pub fn Arena.release<T>(mut a: Arena<T>, h: Handle<T>) -> Option<T> {
+    let i = a.ix(h)
+    a.refs[i] -= 1
+    if a.refs[i] == 0 { a.remove(h) } else { .None }
+}
+
+pub fn Arena.strong_count<T>(a: Arena<T>, h: Handle<T>) -> u64 {
+    if a.is_alive(h) { a.refs[h.index.to_u64()].to_u64() } else { 0 }
+}
+
+pub fn Arena.len<T>(a: Arena<T>) -> u64 { a.live }
+
+/// Live handles in slot order, into a reused buffer.
+pub fn Arena.handles_into<T>(a: Arena<T>, mut out: Vec<Handle<T>>) {
+    out.clear()
+    for i in 0..a.v.len() {
+        if a.v[i].len() == 1 { out.push(Handle { index: i.to_u32(), gen: a.gens[i] }) }
+    }
+}

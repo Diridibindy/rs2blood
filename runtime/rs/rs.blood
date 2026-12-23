@@ -1,0 +1,805 @@
+namespace rs
+
+/// Small helpers the translator leans on. Hand written; everything else under gen/ is generated.
+pub fn rs.index(i: u64, n: u64) -> Option<u64> { if i < n { .Some(i) } else { .None } }
+pub fn rs.some<T>(move o: Option<T>) -> T { match move o { .Some(v) => v, .None => rt.panic("unwrap on None") } }
+pub fn rs.once<T>(o: Option<T>) -> view T { match o { .Some(v) => v, .None => { let _ = rt.panic<i32>("used before init"); rs.once(o) } } }
+pub fn rs.own<T: std.Clone>(x: view T) -> T { x.to_owned() }
+pub fn rs.asr<T>(o: Option<T>) -> Option<view T> { match o { .Some(v) => .Some(v), .None => .None } }
+pub fn rs.copied<T: std.Copy>(o: Option<view T>) -> Option<T> { match o { .Some(v) => .Some(v.to_owned()), .None => .None } }
+pub fn rs.cloned<T: std.Clone>(o: Option<view T>) -> Option<T> { match o { .Some(v) => .Some(v.to_owned()), .None => .None } }
+pub fn rs.at<K: Eq + Hash, V>(m: Map<K, V>, k: K) -> view V { match m.get_view(k) { .Some(v) => v, .None => { let _ = rt.panic<i32>("no such key"); rs.at(m, k) } } }
+pub fn rs.bat<K: Ord, V>(m: std.BTreeMap<K, V>, k: K) -> view V { match m.get_view(k) { .Some(v) => v, .None => { let _ = rt.panic<i32>("no such key"); rs.bat(m, k) } } }
+pub fn rs.cmp<T: Ord>(a: T, b: T) -> Ordering { a.cmp(b) }
+pub fn rs.partial_f32(a: f32, b: f32) -> Option<Ordering> { if a < b { .Some(.Less) } else if a > b { .Some(.Greater) } else if a == b { .Some(.Equal) } else { .None } }
+pub fn rs.partial_f64(a: f64, b: f64) -> Option<Ordering> { if a < b { .Some(.Less) } else if a > b { .Some(.Greater) } else if a == b { .Some(.Equal) } else { .None } }
+pub fn rs.total_cmp_f32(a: f32, b: f32) -> Ordering { let x = a.to_bits().to_i32(); let y = b.to_bits().to_i32(); let x = x ^ ((x >> 31).to_u32() >> 1).to_i32(); let y = y ^ ((y >> 31).to_u32() >> 1).to_i32(); x.cmp(y) }
+pub fn rs.total_cmp_f64(a: f64, b: f64) -> Ordering { let x = a.to_bits().to_i64(); let y = b.to_bits().to_i64(); let x = x ^ ((x >> 63).to_u64() >> 1).to_i64(); let y = y ^ ((y >> 63).to_u64() >> 1).to_i64(); x.cmp(y) }
+pub fn rs.then(a: Ordering, b: Ordering) -> Ordering { if a is .Equal { b } else { a } }
+pub fn rs.reverse(a: Ordering) -> Ordering { match a { .Less => .Greater, .Equal => .Equal, .Greater => .Less } }
+
+pub fn rs.get<T>(xs: [T], i: u64) -> Option<view T> { if i < xs.len() { let x: view T = xs[i]; .Some(x) } else { .None } }
+pub fn rs.get_c<T: std.Copy>(xs: [T], i: u64) -> Option<T> { if i < xs.len() { .Some(xs[i]) } else { .None } }
+pub fn rs.first<T>(xs: [T]) -> Option<view T> { rs.get(xs, 0) }
+pub fn rs.first_c<T: std.Copy>(xs: [T]) -> Option<T> { rs.get_c(xs, 0) }
+pub fn rs.last<T>(xs: [T]) -> Option<view T> { if xs.len() == 0 { return .None }; rs.get(xs, xs.len() - 1) }
+pub fn rs.last_c<T: std.Copy>(xs: [T]) -> Option<T> { if xs.len() == 0 { return .None }; rs.get_c(xs, xs.len() - 1) }
+pub fn rs.sub<T>(xs: [T], lo: u64, hi: u64) -> Option<[T]> { if lo <= hi && hi <= xs.len() { .Some(xs[lo..hi]) } else { .None } }
+pub fn rs.has<T: Eq>(xs: [T], x: T) -> bool { for i in 0..xs.len() { if xs[i] == x { return true } }; false }
+pub fn rs.starts<T: Eq>(xs: [T], p: [T]) -> bool { p.len() <= xs.len() && std.slice.eq(xs[0..p.len()], p) }
+pub fn rs.ends<T: Eq>(xs: [T], p: [T]) -> bool { p.len() <= xs.len() && std.slice.eq(xs[xs.len() - p.len()..], p) }
+pub fn rs.insert<T>(mut v: Vec<T>, i: u64, move x: T) { match (try v.insert(i, move x)) { .Ok(_) => (), .Err(_) => rt.panic("insert out of range") } }
+pub fn rs.remove<T>(mut v: Vec<T>, i: u64) -> T { rs.some(v.try_remove(i)) }
+pub fn rs.swap_remove<T>(mut v: Vec<T>, i: u64) -> T { match (try v.swap_remove(i)) { .Ok(x) => x, .Err(_) => rt.panic("swap_remove out of range") } }
+pub fn rs.append<T: std.Clone>(mut v: Vec<T>, xs: [T]) { v.reserve(xs.len()); for i in 0..xs.len() { v.push(xs[i].clone()) } }
+pub fn rs.append_c<T: std.Copy>(mut v: Vec<T>, xs: [T]) { v.reserve(xs.len()); for i in 0..xs.len() { v.push(xs[i].clone()) } }
+pub fn rs.move_all<T: std.Storable>(mut a: Vec<T>, mut b: Vec<T>) { let got = std.mem.take(mut b); a.append_move(move got) }
+pub fn rs.resize<T: std.Clone>(mut v: Vec<T>, n: u64, x: T) { v.truncate(n); while v.len() < n { v.push(x.clone()) } }
+pub fn rs.drain<T: std.Storable>(mut v: Vec<T>, lo: u64, hi: u64) -> Vec<T> {
+    let all = std.mem.take(mut v)
+    let out: Vec<T> = []
+    let i: u64 = 0
+    for x in move all {
+        if i >= lo && i < hi { out.push(move x) } else { v.push(move x) }
+        i += 1
+    }
+    out
+}
+pub fn rs.split_off<T: std.Storable>(mut v: Vec<T>, at: u64) -> Vec<T> { let n = v.len(); rs.drain(mut v, at, n) }
+pub fn rs.copy_from<T: std.Copy>(mut a: [T], b: [T]) { for i in 0..a.len() { a[i] = b[i] } }
+pub fn rs.fill<T: std.Clone>(mut a: [T], x: T) { for i in 0..a.len() { a[i] = x.clone() } }
+pub fn rs.reverse_slice<T>(mut a: [T]) { for i in 0..a.len() / 2 { std.slice.swap(mut a, i, a.len() - 1 - i) } }
+pub fn rs.search<T: Ord>(xs: [T], x: T) -> Result<u64, u64> {
+    let lo: u64 = 0
+    let hi = xs.len()
+    while lo < hi {
+        let m = (lo + hi) / 2
+        match xs[m].cmp(x) { .Less => { lo = m + 1 }, .Greater => { hi = m }, .Equal => return .Ok(m) }
+    }
+    .Err(lo)
+}
+pub fn rs.search_by<T>(xs: [T], f: (T) -> Ordering) -> Result<u64, u64> {
+    let lo: u64 = 0
+    let hi = xs.len()
+    while lo < hi {
+        let m = (lo + hi) / 2
+        match f(xs[m]) { .Less => { lo = m + 1 }, .Greater => { hi = m }, .Equal => return .Ok(m) }
+    }
+    .Err(lo)
+}
+pub fn rs.join(xs: [str], sep: view str) -> str { let s = ""; for i in 0..xs.len() { if i > 0 { s.push(sep) }; s.push(xs[i]) }; s }
+pub fn rs.join_views(xs: [view str], sep: view str) -> str { let s = ""; for i in 0..xs.len() { if i > 0 { s.push(sep) }; s.push(xs[i]) }; s }
+pub fn rs.concat<T: std.Clone>(xs: [Vec<T>]) -> Vec<T> { let out: Vec<T> = []; for i in 0..xs.len() { rs.append(mut out, xs[i]) }; out }
+pub fn rs.deque_vec<T>(move d: std.VecDeque<T>) -> Vec<T> { let d = move d; let out: Vec<T> = []; while d.pop_front() is .Some(x) { out.push(move x) }; out }
+pub fn rs.items<T: std.Clone>(move s: Set<T>) -> Vec<T> { s.items() }
+pub fn rs.set_take<T: std.Clone + Eq + Hash>(mut s: Set<T>) -> Vec<T> { let v = s.items(); s.clear(); v }
+pub fn rs.entries<K, V>(move m: Map<K, V>) -> Vec<(K, V)> { m.into_entries() }
+
+pub struct rs.Iter<T> { items: Vec<T>, at: u64 = 0, end: u64 = 0 }
+pub fn rs.Iter.of<T>(move v: Vec<T>) -> rs.Iter<T> { let n = v.len(); rs.Iter<T> { items: move v, end: n } }
+pub fn rs.Iter.next<T: std.Clone>(mut me: rs.Iter<T>) -> Option<T> { if me.at >= me.end { return .None }; let x = me.items[me.at].clone(); me.at += 1; .Some(move x) }
+pub fn rs.Iter.next_back<T: std.Clone>(mut me: rs.Iter<T>) -> Option<T> { if me.at >= me.end { return .None }; me.end -= 1; .Some(me.items[me.end].clone()) }
+pub fn rs.Iter.peek<T: std.Clone>(me: rs.Iter<T>) -> Option<T> { if me.at >= me.end { return .None }; .Some(me.items[me.at].clone()) }
+pub fn rs.Iter.next_if<T: std.Clone>(mut me: rs.Iter<T>, f: (T) -> bool) -> Option<T> { if me.at < me.end && f(me.items[me.at]) { me.next() } else { .None } }
+pub fn rs.Iter.next_if_eq<T: std.Clone + Eq>(mut me: rs.Iter<T>, x: T) -> Option<T> { if me.at < me.end && me.items[me.at] == x { me.next() } else { .None } }
+pub fn rs.Iter.rest<T: std.Clone>(me: rs.Iter<T>) -> Vec<T> { let out: Vec<T> = []; for i in me.at..me.end { out.push(me.items[i].clone()) }; out }
+
+pub fn rs.cat(move a: str, b: view str) -> str { let s = move a; s.push(b); s }
+pub fn rs.bytes(s: view str) -> [u8] { s }
+pub fn rs.chars(s: view str) -> Vec<u32> { let out: Vec<u32> = []; for c in s.chars() { let n: u32 = c; out.push(n) }; out }
+pub fn rs.char_at(s: view str) -> Vec<(u64, u32)> { let out: Vec<(u64, u32)> = []; for (i, c) in s.char_indices() { let n: u32 = c; out.push((i, n)) }; out }
+pub fn rs.utf8_len(c: u32) -> u64 { if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 } }
+pub fn rs.utf16(s: view str) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for c in s.chars() {
+        let n = c
+        if n < 0x10000 { out.push(n.to_u16()) } else { out.push((0xD800 + ((n - 0x10000) >> 10)).to_u16()); out.push((0xDC00 + ((n - 0x10000) & 0x3FF)).to_u16()) }
+    }
+    out
+}
+pub fn rs.str_get(s: view str, lo: u64, hi: u64) -> Option<view str> { if lo <= hi && hi <= s.len() && s.is_char_boundary(lo) && s.is_char_boundary(hi) { .Some(s[lo..hi]) } else { .None } }
+pub fn rs.strip_prefix(s: view str, p: view str) -> Option<view str> { if s.starts_with(p) { .Some(s[p.len()..s.len()]) } else { .None } }
+pub fn rs.strip_suffix(s: view str, p: view str) -> Option<view str> { if s.ends_with(p) { .Some(s[0..s.len() - p.len()]) } else { .None } }
+pub fn rs.find(s: view str, p: view str) -> Option<u64> { (try s.find(p)).ok() }
+pub fn rs.rfind(s: view str, p: view str) -> Option<u64> { (try s.rfind(p)).ok() }
+pub fn rs.split_once(s: view str, p: view str) -> Option<(str, str)> { match rs.find(s, p) { .Some(i) => .Some((s[0..i].clone(), s[i + p.len()..s.len()].clone())), .None => .None } }
+pub fn rs.rsplit_once(s: view str, p: view str) -> Option<(str, str)> { match rs.rfind(s, p) { .Some(i) => .Some((s[0..i].clone(), s[i + p.len()..s.len()].clone())), .None => .None } }
+pub fn rs.split_at(s: view str, i: u64) -> (str, str) { (s[0..i].clone(), s[i..s.len()].clone()) }
+pub fn rs.find_by(s: view str, f: (u32) -> bool) -> Option<u64> { for (i, c) in s.char_indices() { if f(c) { return .Some(i) } }; .None }
+pub fn rs.rfind_by(s: view str, f: (u32) -> bool) -> Option<u64> { let got: Option<u64> = .None; for (i, c) in s.char_indices() { if f(c) { got = .Some(i) } }; got }
+pub fn rs.has_char(s: view str, f: (u32) -> bool) -> bool { rs.find_by(s, f).is_some() }
+pub fn rs.starts_by(s: view str, f: (u32) -> bool) -> bool { for c in s.chars() { return f(c) }; false }
+pub fn rs.ends_by(s: view str, f: (u32) -> bool) -> bool { let last = false; for c in s.chars() { last = f(c) }; last }
+pub fn rs.trim_start_by(s: view str, f: (u32) -> bool) -> view str { match rs.find_by(s, { c => !f(c) }) { .Some(i) => s[i..s.len()], .None => s[0..0] } }
+pub fn rs.trim_end_by(s: view str, f: (u32) -> bool) -> view str {
+    let end: u64 = 0
+    for (i, c) in s.char_indices() { if !f(c) { end = i + rs.utf8_len(c) } }
+    s[0..end]
+}
+pub fn rs.trim_by(s: view str, f: (u32) -> bool) -> view str { rs.trim_end_by(rs.trim_start_by(s, f), f) }
+pub fn rs.trim_start_str(s: view str, p: view str) -> view str { let at: u64 = 0; while p.len() > 0 && s[at..s.len()].starts_with(p) { at += p.len() }; s[at..s.len()] }
+pub fn rs.trim_end_str(s: view str, p: view str) -> view str { let end = s.len(); while p.len() > 0 && s[0..end].ends_with(p) { end -= p.len() }; s[0..end] }
+pub fn rs.trim_str(s: view str, p: view str) -> view str { rs.trim_end_str(rs.trim_start_str(s, p), p) }
+pub fn rs.replace_by(s: view str, f: (u32) -> bool, to: view str) -> str { let out = ""; for c in s.chars() { if f(c) { out.push(to) } else { out.push_scalar(c) } }; out }
+pub fn rs.replacen(s: view str, p: view str, to: view str, n: u64) -> str {
+    let out = ""
+    let at: u64 = 0
+    let k: u64 = 0
+    while k < n {
+        match s.find_sub_in(at, s.len(), p) {
+            .Some(i) => { out.push(s[at..i]); out.push(to); at = i + p.len(); k += 1 }
+            .None => break
+        }
+    }
+    out.push(s[at..s.len()])
+    out
+}
+pub fn rs.splitn(s: view str, n: u64, p: view str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while out.len() + 1 < n {
+        match s.find_sub_in(at, s.len(), p) { .Some(i) => { out.push(s[at..i].clone()); at = i + p.len() }, .None => break }
+    }
+    if n > 0 { out.push(s[at..s.len()].clone()) }
+    out
+}
+pub fn rs.rsplit(s: view str, p: view str) -> Vec<str> { let v = rs.split(s, p); v.reverse(); v }
+pub fn rs.rsplitn(s: view str, n: u64, p: view str) -> Vec<str> {
+    let out: Vec<str> = []
+    let end = s.len()
+    while out.len() + 1 < n {
+        match rs.rfind(s[0..end], p) { .Some(i) => { out.push(s[i + p.len()..end].clone()); end = i }, .None => break }
+    }
+    out.push(s[0..end].clone())
+    out
+}
+pub fn rs.split_terminator(s: view str, p: view str) -> Vec<str> { let v = rs.split(s, p); if v.len() > 0 && v[v.len() - 1].len() == 0 { let _ = v.try_pop() }; v }
+pub fn rs.split_inclusive(s: view str, p: view str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at < s.len() {
+        let end = match s.find_sub_in(at, s.len(), p) { .Some(i) => i + p.len(), .None => s.len() }
+        out.push(s[at..end].clone())
+        at = end
+    }
+    out
+}
+pub fn rs.matches(s: view str, p: view str) -> Vec<str> { let out: Vec<str> = []; for _ in 0..s.count(p) { out.push(p.to_owned()) }; out }
+pub fn rs.truncate(mut s: str, n: u64) { if n < s.len() { s = s[0..n].clone() } }
+pub fn rs.pop_char(mut s: str) -> Option<u32> { let last: Option<(u64, u32)> = .None; for (i, c) in s.char_indices() { let n: u32 = c; last = .Some((i, n)) }; match last { .Some((i, c)) => { rs.truncate(mut s, i); .Some(c) }, .None => .None } }
+pub fn rs.insert_str(mut s: str, i: u64, x: view str) { s = "${s[0..i]}$x${s[i..s.len()]}" }
+pub fn rs.remove_char(mut s: str, i: u64) -> u32 { let c = s.scalar_at(i); s = "${s[0..i]}${s[i + rs.utf8_len(c)..s.len()]}"; c }
+pub fn rs.replace_range(mut s: str, lo: u64, hi: u64, x: view str) { s = "${s[0..lo]}$x${s[hi..s.len()]}" }
+pub fn rs.from_utf8(move v: Vec<u8>) -> Result<str, str> { match (try std.text.from_utf8(v)) { .Ok(s) => .Ok(s), .Err(_) => .Err("invalid utf-8 sequence") } }
+pub fn rs.from_utf8_slice(v: [u8]) -> Result<str, str> { match (try std.text.from_utf8_slice(v)) { .Ok(s) => .Ok(s), .Err(_) => .Err("invalid utf-8 sequence") } }
+
+pub fn rs.char_is_ascii(c: u32) -> bool { c < 128 }
+pub fn rs.char_is_ascii_digit(c: u32) -> bool { c >= '0' && c <= '9' }
+pub fn rs.char_is_ascii_uppercase(c: u32) -> bool { c >= 'A' && c <= 'Z' }
+pub fn rs.char_is_ascii_lowercase(c: u32) -> bool { c >= 'a' && c <= 'z' }
+pub fn rs.char_is_ascii_alphabetic(c: u32) -> bool { rs.char_is_ascii_uppercase(c) || rs.char_is_ascii_lowercase(c) }
+pub fn rs.char_is_ascii_alphanumeric(c: u32) -> bool { rs.char_is_ascii_alphabetic(c) || rs.char_is_ascii_digit(c) }
+pub fn rs.char_is_ascii_hexdigit(c: u32) -> bool { rs.char_is_ascii_digit(c) || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F' }
+pub fn rs.char_is_ascii_whitespace(c: u32) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 12 }
+pub fn rs.char_is_ascii_punctuation(c: u32) -> bool { c > 32 && c < 127 && !rs.char_is_ascii_alphanumeric(c) }
+pub fn rs.char_is_ascii_graphic(c: u32) -> bool { c > 32 && c < 127 }
+pub fn rs.char_is_ascii_control(c: u32) -> bool { c < 32 || c == 127 }
+pub fn rs.char_is_control(c: u32) -> bool { c < 32 || c >= 127 && c < 160 }
+pub fn rs.char_is_whitespace(c: u32) -> bool { c == ' ' || c >= 9 && c <= 13 || c == 0x85 || c == 0xA0 || c == 0x1680 || c >= 0x2000 && c <= 0x200A || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000 }
+pub fn rs.char_of(c: u32) -> std.text.Char { for x in std.text.from_scalar(c).chars() { return x }; rt.panic("not a scalar") }
+pub fn rs.char_is_alphabetic(c: u32) -> bool { if c < 128 { rs.char_is_ascii_alphabetic(c) } else { std.text.is_alphabetic(rs.char_of(c)) } }
+pub fn rs.char_is_alphanumeric(c: u32) -> bool { if c < 128 { rs.char_is_ascii_alphanumeric(c) } else { std.text.is_alphanumeric(rs.char_of(c)) } }
+pub fn rs.char_is_numeric(c: u32) -> bool { if c < 128 { rs.char_is_ascii_digit(c) } else { rs.char_is_alphanumeric(c) && !rs.char_is_alphabetic(c) } }
+pub fn rs.char_is_uppercase(c: u32) -> bool { if c < 128 { rs.char_is_ascii_uppercase(c) } else { std.text.lower_char(rs.char_of(c)) != c } }
+pub fn rs.char_is_lowercase(c: u32) -> bool { if c < 128 { rs.char_is_ascii_lowercase(c) } else { std.text.upper_char(rs.char_of(c)) != c } }
+pub fn rs.char_to_ascii_lowercase(c: u32) -> u32 { if rs.char_is_ascii_uppercase(c) { c + 32 } else { c } }
+pub fn rs.char_to_ascii_uppercase(c: u32) -> u32 { if rs.char_is_ascii_lowercase(c) { c - 32 } else { c } }
+pub fn rs.char_to_lowercase(c: u32) -> u32 { if c < 128 { rs.char_to_ascii_lowercase(c) } else { std.text.lower_char(rs.char_of(c)) } }
+pub fn rs.char_to_uppercase(c: u32) -> u32 { if c < 128 { rs.char_to_ascii_uppercase(c) } else { std.text.upper_char(rs.char_of(c)) } }
+pub fn rs.char_eq_ignore_ascii_case(a: u32, b: u32) -> bool { rs.char_to_ascii_lowercase(a) == rs.char_to_ascii_lowercase(b) }
+pub fn rs.char_to_digit(c: u32, radix: u32) -> Option<u32> {
+    let d = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'z' { c - 'a' + 10 } else if c >= 'A' && c <= 'Z' { c - 'A' + 10 } else { return .None }
+    if d < radix { .Some(d) } else { .None }
+}
+pub fn rs.char_from_digit(d: u32, radix: u32) -> Option<u32> { if d >= radix { .None } else if d < 10 { .Some('0' + d) } else { .Some('a' + d - 10) } }
+pub fn rs.char_from_u32(c: u32) -> Option<u32> { if c < 0xD800 || c >= 0xE000 && c < 0x110000 { .Some(c) } else { .None } }
+
+pub fn rs.f32_text(x: f32) -> str { let s = ""; rt.fmt_f32(mut s, x); s }
+pub fn rs.f64_text(x: f64) -> str { let s = ""; rt.fmt_f64(mut s, x); s }
+pub fn rs.f32_debug(x: f32) -> str { let s = ""; rt.debug_f32(mut s, x); s }
+pub fn rs.f64_debug(x: f64) -> str { let s = ""; rt.debug_f64(mut s, x); s }
+pub fn rs.f32_prec(x: f32, n: u64) -> str { let s = ""; rt.fmt_prec_f32(mut s, x, n); s }
+pub fn rs.f64_prec(x: f64, n: u64) -> str { let s = ""; rt.fmt_prec_f64(mut s, x, n); s }
+pub fn rs.str_debug(x: view str) -> str { let s = ""; rt.debug_str(mut s, x); s }
+pub fn rs.char_text(c: u32) -> str { std.text.from_scalar(c) }
+pub fn rs.str_prec(x: view str, n: u64) -> str { let k: u64 = 0; for (i, _) in x.char_indices() { if k == n { return x[0..i].clone() }; k += 1 }; x.to_owned() }
+/// `align`: 0 left, 1 right, 2 centre.
+pub fn rs.pad(x: view str, width: u64, align: u32, fill: u32) -> str {
+    let n = x.char_count()
+    if n >= width { return x.to_owned() }
+    let gap = width - n
+    let left = if align == 0 { 0 } else if align == 1 { gap } else { gap / 2 }
+    let out = ""
+    for _ in 0..left { out.push_scalar(fill) }
+    out.push(x)
+    for _ in left..gap { out.push_scalar(fill) }
+    out
+}
+/// Zero padding goes between the sign (or `0x`) and the digits.
+pub fn rs.zero(x: view str, width: u64) -> str {
+    let n = x.len()
+    if n >= width { return x.to_owned() }
+    let skip: u64 = if x.starts_with("-") || x.starts_with("+") { 1 } else { 0 }
+    let skip = if x[skip..n].starts_with("0x") || x[skip..n].starts_with("0b") { skip + 2 } else { skip }
+    "${x[0..skip]}${std.text.repeat("0", width - n)}${x[skip..n]}"
+}
+pub fn rs.plus(x: view str) -> str { if x.starts_with("-") { x.to_owned() } else { "+$x" } }
+pub fn rs.radix(x: u64, bits: u32, upper: bool, alt: bool) -> str {
+    let out = ""
+    let n: u64 = 1
+    let b = bits.to_u64()
+    while n * b < 64 && (x >> (n * b)) != 0 { n += 1 }
+    if alt { out.push(if bits == 4 { "0x" } else if bits == 1 { "0b" } else { "0o" }) }
+    for i in 0..n {
+        let d = ((x >> ((n - 1 - i) * b)) & ((1u64 << b) - 1)).to_u32()
+        out.push_scalar(if d < 10 { '0' + d } else if upper { 'A' + d - 10 } else { 'a' + d - 10 })
+    }
+    out
+}
+priv const LOG_DEBUG: bool = false
+pub fn rs.log(level: view str, msg: view str) { if LOG_DEBUG || !(level == "debug" || level == "trace") { let _ = dbg("$level: $msg") } }
+
+pub const F32_NAN: f32 = 0.0f32 / 0.0f32
+pub const F64_NAN: f64 = 0.0f64 / 0.0f64
+pub const F32_INFINITY: f32 = 1.0f32 / 0.0f32
+pub const F64_INFINITY: f64 = 1.0f64 / 0.0f64
+pub const F32_NEG_INFINITY: f32 = -1.0f32 / 0.0f32
+pub const F64_NEG_INFINITY: f64 = -1.0f64 / 0.0f64
+pub const F32_MAX: f32 = 3.40282347e38
+pub const F32_MIN: f32 = -3.40282347e38
+pub const F64_MAX: f64 = 1.7976931348623157e308
+pub const F64_MIN: f64 = -1.7976931348623157e308
+pub const F32_EPSILON: f32 = 1.1920929e-7
+pub const F64_EPSILON: f64 = 2.220446049250313e-16
+pub const F32_MIN_POSITIVE: f32 = 1.17549435e-38
+pub const F64_MIN_POSITIVE: f64 = 2.2250738585072014e-308
+pub const F32_PI: f32 = 3.141592653589793
+pub const F64_PI: f64 = 3.141592653589793
+pub const F32_TAU: f32 = 6.283185307179586
+pub const F64_TAU: f64 = 6.283185307179586
+pub const F32_FRAC_PI_2: f32 = 1.5707963267948966
+pub const F64_FRAC_PI_2: f64 = 1.5707963267948966
+pub const F32_FRAC_PI_3: f32 = 1.0471975511965976
+pub const F64_FRAC_PI_3: f64 = 1.0471975511965976
+pub const F32_FRAC_PI_4: f32 = 0.7853981633974483
+pub const F64_FRAC_PI_4: f64 = 0.7853981633974483
+pub const F32_FRAC_PI_6: f32 = 0.5235987755982988
+pub const F64_FRAC_PI_6: f64 = 0.5235987755982988
+pub const F32_FRAC_PI_8: f32 = 0.39269908169872414
+pub const F64_FRAC_PI_8: f64 = 0.39269908169872414
+pub const F32_FRAC_1_PI: f32 = 0.3183098861837907
+pub const F64_FRAC_1_PI: f64 = 0.3183098861837907
+pub const F32_FRAC_2_PI: f32 = 0.6366197723675814
+pub const F64_FRAC_2_PI: f64 = 0.6366197723675814
+pub const F32_FRAC_1_SQRT_2: f32 = 0.7071067811865475
+pub const F64_FRAC_1_SQRT_2: f64 = 0.7071067811865475
+pub const F32_E: f32 = 2.718281828459045
+pub const F64_E: f64 = 2.718281828459045
+pub const F32_SQRT_2: f32 = 1.4142135623730951
+pub const F64_SQRT_2: f64 = 1.4142135623730951
+pub const F32_LN_2: f32 = 0.6931471805599453
+pub const F64_LN_2: f64 = 0.6931471805599453
+pub const F32_LN_10: f32 = 2.302585092994046
+pub const F64_LN_10: f64 = 2.302585092994046
+pub fn rs.u8_to_be_bytes(x: u8) -> [u8; 1] { [x] }
+pub fn rs.u8_to_le_bytes(x: u8) -> [u8; 1] { [x] }
+pub fn rs.u8_from_be_bytes(a: [u8; 1]) -> u8 { a[0] }
+pub fn rs.u8_from_le_bytes(a: [u8; 1]) -> u8 { a[0] }
+pub fn rs.u8_pow(x: u8, n: u32) -> u8 { let r: u8 = 1; for _ in 0..n { r *= x }; r }
+pub fn rs.u8_wrapping_pow(x: u8, n: u32) -> u8 { let r: u8 = 1; for _ in 0..n { r = r.wrapping_mul(x) }; r }
+pub fn rs.u8_wrapping_neg(x: u8) -> u8 { 0u8.wrapping_sub(x) }
+pub fn rs.u8_wrapping_shl(x: u8, n: u32) -> u8 { x << (n & 7).to_u8() }
+pub fn rs.u8_wrapping_shr(x: u8, n: u32) -> u8 { x >> (n & 7).to_u8() }
+pub fn rs.u8_rem_euclid(x: u8, y: u8) -> u8 { x % y }
+pub fn rs.u8_div_euclid(x: u8, y: u8) -> u8 { x / y }
+pub fn rs.u8_abs_diff(x: u8, y: u8) -> u8 { if x > y { x - y } else { y - x } }
+pub fn rs.u8_div_ceil(x: u8, y: u8) -> u8 { if x % y == 0 { x / y } else { x / y + 1 } }
+pub fn rs.u8_is_power_of_two(x: u8) -> bool { x != 0 && (x & (x - 1)) == 0 }
+pub fn rs.u8_next_power_of_two(x: u8) -> u8 { let r: u8 = 1; while r < x { r <<= 1 }; r }
+pub fn rs.u8_leading_zeros(x: u8) -> u32 { x.to_u32().leading_zeros() - 24 }
+pub fn rs.u8_trailing_zeros(x: u8) -> u32 { if x == 0 { 8 } else { x.to_u32().trailing_zeros() } }
+pub fn rs.u8_count_ones(x: u8) -> u32 { x.to_u32().popcount() }
+pub fn rs.u8_try_i(x: i64) -> Result<u8, str> { if x < 0 || x > 255 { .Err("out of range integral type conversion attempted") } else { .Ok(x.to_u8()) } }
+pub fn rs.u8_try_u(x: u64) -> Result<u8, str> { if x > 255 { .Err("out of range integral type conversion attempted") } else { .Ok(x.to_u8()) } }
+pub fn rs.parse_u8(s: view str) -> Result<u8, str> { rs.parse_radix_u8(s, 10) }
+pub fn rs.parse_radix_u8(s: view str, radix: u32) -> Result<u8, str> {
+    if s.len() == 0 { return .Err("cannot parse integer from empty string") }
+    let neg = s.byte(0) == '-'
+    let i: u64 = if neg || s.byte(0) == '+' { 1 } else { 0 }
+    if i == s.len() || neg { return .Err("invalid digit found in string") }
+    let v: u8 = 0
+    let r = radix.to_u8()
+    while i < s.len() {
+        let d = match rs.char_to_digit(s.byte(i).to_u32(), radix) { .Some(d) => d.to_u8(), .None => return .Err("invalid digit found in string") }
+        let m = match (try v.checked_mul(r)) { .Ok(m) => m, .Err(_) => return .Err("number too large to fit in target type") }
+        v = match (try m.checked_add(d)) { .Ok(m) => m, .Err(_) => return .Err("number too large to fit in target type") }
+        i += 1
+    }
+    .Ok(v)
+}
+pub fn rs.u16_to_be_bytes(x: u16) -> [u8; 2] { [(x >> 8).to_u8(), (x >> 0).to_u8()] }
+pub fn rs.u16_to_le_bytes(x: u16) -> [u8; 2] { [(x >> 0).to_u8(), (x >> 8).to_u8()] }
+pub fn rs.u16_from_be_bytes(a: [u8; 2]) -> u16 { a[0].to_u16() << 8 | a[1].to_u16() }
+pub fn rs.u16_from_le_bytes(a: [u8; 2]) -> u16 { a[0].to_u16() | a[1].to_u16() << 8 }
+pub fn rs.u16_pow(x: u16, n: u32) -> u16 { let r: u16 = 1; for _ in 0..n { r *= x }; r }
+pub fn rs.u16_wrapping_pow(x: u16, n: u32) -> u16 { let r: u16 = 1; for _ in 0..n { r = r.wrapping_mul(x) }; r }
+pub fn rs.u16_wrapping_neg(x: u16) -> u16 { 0u16.wrapping_sub(x) }
+pub fn rs.u16_wrapping_shl(x: u16, n: u32) -> u16 { x << (n & 15).to_u16() }
+pub fn rs.u16_wrapping_shr(x: u16, n: u32) -> u16 { x >> (n & 15).to_u16() }
+pub fn rs.u16_rem_euclid(x: u16, y: u16) -> u16 { x % y }
+pub fn rs.u16_div_euclid(x: u16, y: u16) -> u16 { x / y }
+pub fn rs.u16_abs_diff(x: u16, y: u16) -> u16 { if x > y { x - y } else { y - x } }
+pub fn rs.u16_div_ceil(x: u16, y: u16) -> u16 { if x % y == 0 { x / y } else { x / y + 1 } }
+pub fn rs.u16_is_power_of_two(x: u16) -> bool { x != 0 && (x & (x - 1)) == 0 }
+pub fn rs.u16_next_power_of_two(x: u16) -> u16 { let r: u16 = 1; while r < x { r <<= 1 }; r }
+pub fn rs.u16_leading_zeros(x: u16) -> u32 { x.to_u32().leading_zeros() - 16 }
+pub fn rs.u16_trailing_zeros(x: u16) -> u32 { if x == 0 { 16 } else { x.to_u32().trailing_zeros() } }
+pub fn rs.u16_count_ones(x: u16) -> u32 { x.to_u32().popcount() }
+pub fn rs.u16_try_i(x: i64) -> Result<u16, str> { if x < 0 || x > 65535 { .Err("out of range integral type conversion attempted") } else { .Ok(x.to_u16()) } }
+pub fn rs.u16_try_u(x: u64) -> Result<u16, str> { if x > 65535 { .Err("out of range integral type conversion attempted") } else { .Ok(x.to_u16()) } }
+pub fn rs.parse_u16(s: view str) -> Result<u16, str> { rs.parse_radix_u16(s, 10) }
+pub fn rs.parse_radix_u16(s: view str, radix: u32) -> Result<u16, str> {
+    if s.len() == 0 { return .Err("cannot parse integer from empty string") }
+    let neg = s.byte(0) == '-'
+    let i: u64 = if neg || s.byte(0) == '+' { 1 } else { 0 }
+    if i == s.len() || neg { return .Err("invalid digit found in string") }
+    let v: u16 = 0
+    let r = radix.to_u16()
+    while i < s.len() {
+        let d = match rs.char_to_digit(s.byte(i).to_u32(), radix) { .Some(d) => d.to_u16(), .None => return .Err("invalid digit found in string") }
+        let m = match (try v.checked_mul(r)) { .Ok(m) => m, .Err(_) => return .Err("number too large to fit in target type") }
+        v = match (try m.checked_add(d)) { .Ok(m) => m, .Err(_) => return .Err("number too large to fit in target type") }
+        i += 1
+    }
+    .Ok(v)
+}
+pub fn rs.u32_to_be_bytes(x: u32) -> [u8; 4] { [(x >> 24).to_u8(), (x >> 16).to_u8(), (x >> 8).to_u8(), (x >> 0).to_u8()] }
+pub fn rs.u32_to_le_bytes(x: u32) -> [u8; 4] { [(x >> 0).to_u8(), (x >> 8).to_u8(), (x >> 16).to_u8(), (x >> 24).to_u8()] }
+pub fn rs.u32_from_be_bytes(a: [u8; 4]) -> u32 { a[0].to_u32() << 24 | a[1].to_u32() << 16 | a[2].to_u32() << 8 | a[3].to_u32() }
+pub fn rs.u32_from_le_bytes(a: [u8; 4]) -> u32 { a[0].to_u32() | a[1].to_u32() << 8 | a[2].to_u32() << 16 | a[3].to_u32() << 24 }
+pub fn rs.u32_pow(x: u32, n: u32) -> u32 { let r: u32 = 1; for _ in 0..n { r *= x }; r }
+pub fn rs.u32_wrapping_pow(x: u32, n: u32) -> u32 { let r: u32 = 1; for _ in 0..n { r = r.wrapping_mul(x) }; r }
+pub fn rs.u32_wrapping_neg(x: u32) -> u32 { 0u32.wrapping_sub(x) }
+pub fn rs.u32_wrapping_shl(x: u32, n: u32) -> u32 { x << (n & 31) }
+pub fn rs.u32_wrapping_shr(x: u32, n: u32) -> u32 { x >> (n & 31) }
+pub fn rs.u32_rem_euclid(x: u32, y: u32) -> u32 { x % y }
+pub fn rs.u32_div_euclid(x: u32, y: u32) -> u32 { x / y }
+pub fn rs.u32_abs_diff(x: u32, y: u32) -> u32 { if x > y { x - y } else { y - x } }
+pub fn rs.u32_div_ceil(x: u32, y: u32) -> u32 { if x % y == 0 { x / y } else { x / y + 1 } }
+pub fn rs.u32_is_power_of_two(x: u32) -> bool { x != 0 && (x & (x - 1)) == 0 }
+pub fn rs.u32_next_power_of_two(x: u32) -> u32 { let r: u32 = 1; while r < x { r <<= 1 }; r }
+pub fn rs.u32_leading_zeros(x: u32) -> u32 { x.leading_zeros() }
+pub fn rs.u32_trailing_zeros(x: u32) -> u32 { if x == 0 { 32 } else { x.trailing_zeros() } }
+pub fn rs.u32_count_ones(x: u32) -> u32 { x.popcount() }
+pub fn rs.u32_try_i(x: i64) -> Result<u32, str> { if x < 0 || x > 4294967295 { .Err("out of range integral type conversion attempted") } else { .Ok(x.to_u32()) } }
+pub fn rs.u32_try_u(x: u64) -> Result<u32, str> { if x > 4294967295 { .Err("out of range integral type conversion attempted") } else { .Ok(x.to_u32()) } }
+pub fn rs.parse_u32(s: view str) -> Result<u32, str> { rs.parse_radix_u32(s, 10) }
+pub fn rs.parse_radix_u32(s: view str, radix: u32) -> Result<u32, str> {
+    if s.len() == 0 { return .Err("cannot parse integer from empty string") }
+    let neg = s.byte(0) == '-'
+    let i: u64 = if neg || s.byte(0) == '+' { 1 } else { 0 }
+    if i == s.len() || neg { return .Err("invalid digit found in string") }
+    let v: u32 = 0
+    let r = radix
+    while i < s.len() {
+        let d = match rs.char_to_digit(s.byte(i).to_u32(), radix) { .Some(d) => d, .None => return .Err("invalid digit found in string") }
+        let m = match (try v.checked_mul(r)) { .Ok(m) => m, .Err(_) => return .Err("number too large to fit in target type") }
+        v = match (try m.checked_add(d)) { .Ok(m) => m, .Err(_) => return .Err("number too large to fit in target type") }
+        i += 1
+    }
+    .Ok(v)
+}
+pub fn rs.u64_to_be_bytes(x: u64) -> [u8; 8] { [(x >> 56).to_u8(), (x >> 48).to_u8(), (x >> 40).to_u8(), (x >> 32).to_u8(), (x >> 24).to_u8(), (x >> 16).to_u8(), (x >> 8).to_u8(), (x >> 0).to_u8()] }
+pub fn rs.u64_to_le_bytes(x: u64) -> [u8; 8] { [(x >> 0).to_u8(), (x >> 8).to_u8(), (x >> 16).to_u8(), (x >> 24).to_u8(), (x >> 32).to_u8(), (x >> 40).to_u8(), (x >> 48).to_u8(), (x >> 56).to_u8()] }
+pub fn rs.u64_from_be_bytes(a: [u8; 8]) -> u64 { a[0].to_u64() << 56 | a[1].to_u64() << 48 | a[2].to_u64() << 40 | a[3].to_u64() << 32 | a[4].to_u64() << 24 | a[5].to_u64() << 16 | a[6].to_u64() << 8 | a[7].to_u64() }
+pub fn rs.u64_from_le_bytes(a: [u8; 8]) -> u64 { a[0].to_u64() | a[1].to_u64() << 8 | a[2].to_u64() << 16 | a[3].to_u64() << 24 | a[4].to_u64() << 32 | a[5].to_u64() << 40 | a[6].to_u64() << 48 | a[7].to_u64() << 56 }
+pub fn rs.u64_pow(x: u64, n: u32) -> u64 { let r: u64 = 1; for _ in 0..n { r *= x }; r }
+pub fn rs.u64_wrapping_pow(x: u64, n: u32) -> u64 { let r: u64 = 1; for _ in 0..n { r = r.wrapping_mul(x) }; r }
+pub fn rs.u64_wrapping_neg(x: u64) -> u64 { 0u64.wrapping_sub(x) }
+pub fn rs.u64_wrapping_shl(x: u64, n: u32) -> u64 { x << (n & 63).to_u64() }
+pub fn rs.u64_wrapping_shr(x: u64, n: u32) -> u64 { x >> (n & 63).to_u64() }
+pub fn rs.u64_rem_euclid(x: u64, y: u64) -> u64 { x % y }
+pub fn rs.u64_div_euclid(x: u64, y: u64) -> u64 { x / y }
+pub fn rs.u64_abs_diff(x: u64, y: u64) -> u64 { if x > y { x - y } else { y - x } }
+pub fn rs.u64_div_ceil(x: u64, y: u64) -> u64 { if x % y == 0 { x / y } else { x / y + 1 } }
+pub fn rs.u64_is_power_of_two(x: u64) -> bool { x != 0 && (x & (x - 1)) == 0 }
+pub fn rs.u64_next_power_of_two(x: u64) -> u64 { let r: u64 = 1; while r < x { r <<= 1 }; r }
+pub fn rs.u64_leading_zeros(x: u64) -> u32 { x.leading_zeros().to_u32() }
+pub fn rs.u64_trailing_zeros(x: u64) -> u32 { if x == 0 { 64 } else { x.trailing_zeros().to_u32() } }
+pub fn rs.u64_count_ones(x: u64) -> u32 { x.popcount().to_u32() }
+pub fn rs.u64_try_i(x: i64) -> Result<u64, str> { if x < 0 { .Err("out of range integral type conversion attempted") } else { .Ok(x.to_u64()) } }
+pub fn rs.u64_try_u(x: u64) -> Result<u64, str> { .Ok(x) }
+pub fn rs.parse_u64(s: view str) -> Result<u64, str> { rs.parse_radix_u64(s, 10) }
+pub fn rs.parse_radix_u64(s: view str, radix: u32) -> Result<u64, str> {
+    if s.len() == 0 { return .Err("cannot parse integer from empty string") }
+    let neg = s.byte(0) == '-'
+    let i: u64 = if neg || s.byte(0) == '+' { 1 } else { 0 }
+    if i == s.len() || neg { return .Err("invalid digit found in string") }
+    let v: u64 = 0
+    let r = radix.to_u64()
+    while i < s.len() {
+        let d = match rs.char_to_digit(s.byte(i).to_u32(), radix) { .Some(d) => d.to_u64(), .None => return .Err("invalid digit found in string") }
+        let m = match (try v.checked_mul(r)) { .Ok(m) => m, .Err(_) => return .Err("number too large to fit in target type") }
+        v = match (try m.checked_add(d)) { .Ok(m) => m, .Err(_) => return .Err("number too large to fit in target type") }
+        i += 1
+    }
+    .Ok(v)
+}
+pub fn rs.i8_to_be_bytes(x: i8) -> [u8; 1] { [x.to_u8()] }
+pub fn rs.i8_to_le_bytes(x: i8) -> [u8; 1] { [x.to_u8()] }
+pub fn rs.i8_from_be_bytes(a: [u8; 1]) -> i8 { a[0].to_i8() }
+pub fn rs.i8_from_le_bytes(a: [u8; 1]) -> i8 { a[0].to_i8() }
+pub fn rs.i8_pow(x: i8, n: u32) -> i8 { let r: i8 = 1; for _ in 0..n { r *= x }; r }
+pub fn rs.i8_wrapping_pow(x: i8, n: u32) -> i8 { let r: i8 = 1; for _ in 0..n { r = r.wrapping_mul(x) }; r }
+pub fn rs.i8_wrapping_neg(x: i8) -> i8 { 0i8.wrapping_sub(x) }
+pub fn rs.i8_wrapping_shl(x: i8, n: u32) -> i8 { x << (n & 7).to_i8() }
+pub fn rs.i8_wrapping_shr(x: i8, n: u32) -> i8 { x >> (n & 7).to_i8() }
+pub fn rs.i8_rem_euclid(x: i8, y: i8) -> i8 { let r = x % y; if r < 0 { if y < 0 { r - y } else { r + y } } else { r } }
+pub fn rs.i8_div_euclid(x: i8, y: i8) -> i8 { let q = x / y; if x % y < 0 { if y > 0 { q - 1 } else { q + 1 } } else { q } }
+pub fn rs.i8_signum(x: i8) -> i8 { if x > 0 { 1 } else if x < 0 { -1 } else { 0 } }
+pub fn rs.i8_wrapping_rem(x: i8, y: i8) -> i8 { if y == -1 { 0 } else { x % y } }
+pub fn rs.i8_wrapping_div(x: i8, y: i8) -> i8 { if y == -1 { 0i8.wrapping_sub(x) } else { x / y } }
+pub fn rs.i8_wrapping_abs(x: i8) -> i8 { if x < 0 { 0i8.wrapping_sub(x) } else { x } }
+pub fn rs.i8_abs_diff(x: i8, y: i8) -> u8 { if x > y { x.to_u8().wrapping_sub(y.to_u8()) } else { y.to_u8().wrapping_sub(x.to_u8()) } }
+pub fn rs.i8_leading_zeros(x: i8) -> u32 { x.to_u8().to_u32().leading_zeros() - 24 }
+pub fn rs.i8_trailing_zeros(x: i8) -> u32 { if x == 0 { 8 } else { x.to_u8().to_u32().trailing_zeros() } }
+pub fn rs.i8_count_ones(x: i8) -> u32 { x.to_u8().to_u32().popcount() }
+pub fn rs.i8_try_i(x: i64) -> Result<i8, str> { if x < -128 || x > 127 { .Err("out of range integral type conversion attempted") } else { .Ok(x.to_i8()) } }
+pub fn rs.i8_try_u(x: u64) -> Result<i8, str> { if x > 127 { .Err("out of range integral type conversion attempted") } else { .Ok(x.to_i8()) } }
+pub fn rs.parse_i8(s: view str) -> Result<i8, str> { rs.parse_radix_i8(s, 10) }
+pub fn rs.parse_radix_i8(s: view str, radix: u32) -> Result<i8, str> {
+    if s.len() == 0 { return .Err("cannot parse integer from empty string") }
+    let neg = s.byte(0) == '-'
+    let i: u64 = if neg || s.byte(0) == '+' { 1 } else { 0 }
+    if i == s.len() { return .Err("invalid digit found in string") }
+    let v: i8 = 0
+    let r = radix.to_i8()
+    while i < s.len() {
+        let d = match rs.char_to_digit(s.byte(i).to_u32(), radix) { .Some(d) => d.to_i8(), .None => return .Err("invalid digit found in string") }
+        let m = match (try v.checked_mul(r)) { .Ok(m) => m, .Err(_) => return .Err("number too large to fit in target type") }
+        v = match (try m.checked_add(if neg { 0 - d } else { d })) { .Ok(m) => m, .Err(_) => return .Err("number too large to fit in target type") }
+        i += 1
+    }
+    .Ok(v)
+}
+pub fn rs.i16_to_be_bytes(x: i16) -> [u8; 2] { [(x >> 8).to_u8(), (x >> 0).to_u8()] }
+pub fn rs.i16_to_le_bytes(x: i16) -> [u8; 2] { [(x >> 0).to_u8(), (x >> 8).to_u8()] }
+pub fn rs.i16_from_be_bytes(a: [u8; 2]) -> i16 { a[0].to_i16() << 8 | a[1].to_i16() }
+pub fn rs.i16_from_le_bytes(a: [u8; 2]) -> i16 { a[0].to_i16() | a[1].to_i16() << 8 }
+pub fn rs.i16_pow(x: i16, n: u32) -> i16 { let r: i16 = 1; for _ in 0..n { r *= x }; r }
+pub fn rs.i16_wrapping_pow(x: i16, n: u32) -> i16 { let r: i16 = 1; for _ in 0..n { r = r.wrapping_mul(x) }; r }
+pub fn rs.i16_wrapping_neg(x: i16) -> i16 { 0i16.wrapping_sub(x) }
+pub fn rs.i16_wrapping_shl(x: i16, n: u32) -> i16 { x << (n & 15).to_i16() }
+pub fn rs.i16_wrapping_shr(x: i16, n: u32) -> i16 { x >> (n & 15).to_i16() }
+pub fn rs.i16_rem_euclid(x: i16, y: i16) -> i16 { let r = x % y; if r < 0 { if y < 0 { r - y } else { r + y } } else { r } }
+pub fn rs.i16_div_euclid(x: i16, y: i16) -> i16 { let q = x / y; if x % y < 0 { if y > 0 { q - 1 } else { q + 1 } } else { q } }
+pub fn rs.i16_signum(x: i16) -> i16 { if x > 0 { 1 } else if x < 0 { -1 } else { 0 } }
+pub fn rs.i16_wrapping_rem(x: i16, y: i16) -> i16 { if y == -1 { 0 } else { x % y } }
+pub fn rs.i16_wrapping_div(x: i16, y: i16) -> i16 { if y == -1 { 0i16.wrapping_sub(x) } else { x / y } }
+pub fn rs.i16_wrapping_abs(x: i16) -> i16 { if x < 0 { 0i16.wrapping_sub(x) } else { x } }
+pub fn rs.i16_abs_diff(x: i16, y: i16) -> u16 { if x > y { x.to_u16().wrapping_sub(y.to_u16()) } else { y.to_u16().wrapping_sub(x.to_u16()) } }
+pub fn rs.i16_leading_zeros(x: i16) -> u32 { x.to_u16().to_u32().leading_zeros() - 16 }
+pub fn rs.i16_trailing_zeros(x: i16) -> u32 { if x == 0 { 16 } else { x.to_u16().to_u32().trailing_zeros() } }
+pub fn rs.i16_count_ones(x: i16) -> u32 { x.to_u16().to_u32().popcount() }
+pub fn rs.i16_try_i(x: i64) -> Result<i16, str> { if x < -32768 || x > 32767 { .Err("out of range integral type conversion attempted") } else { .Ok(x.to_i16()) } }
+pub fn rs.i16_try_u(x: u64) -> Result<i16, str> { if x > 32767 { .Err("out of range integral type conversion attempted") } else { .Ok(x.to_i16()) } }
+pub fn rs.parse_i16(s: view str) -> Result<i16, str> { rs.parse_radix_i16(s, 10) }
+pub fn rs.parse_radix_i16(s: view str, radix: u32) -> Result<i16, str> {
+    if s.len() == 0 { return .Err("cannot parse integer from empty string") }
+    let neg = s.byte(0) == '-'
+    let i: u64 = if neg || s.byte(0) == '+' { 1 } else { 0 }
+    if i == s.len() { return .Err("invalid digit found in string") }
+    let v: i16 = 0
+    let r = radix.to_i16()
+    while i < s.len() {
+        let d = match rs.char_to_digit(s.byte(i).to_u32(), radix) { .Some(d) => d.to_i16(), .None => return .Err("invalid digit found in string") }
+        let m = match (try v.checked_mul(r)) { .Ok(m) => m, .Err(_) => return .Err("number too large to fit in target type") }
+        v = match (try m.checked_add(if neg { 0 - d } else { d })) { .Ok(m) => m, .Err(_) => return .Err("number too large to fit in target type") }
+        i += 1
+    }
+    .Ok(v)
+}
+pub fn rs.i32_to_be_bytes(x: i32) -> [u8; 4] { [(x >> 24).to_u8(), (x >> 16).to_u8(), (x >> 8).to_u8(), (x >> 0).to_u8()] }
+pub fn rs.i32_to_le_bytes(x: i32) -> [u8; 4] { [(x >> 0).to_u8(), (x >> 8).to_u8(), (x >> 16).to_u8(), (x >> 24).to_u8()] }
+pub fn rs.i32_from_be_bytes(a: [u8; 4]) -> i32 { a[0].to_i32() << 24 | a[1].to_i32() << 16 | a[2].to_i32() << 8 | a[3].to_i32() }
+pub fn rs.i32_from_le_bytes(a: [u8; 4]) -> i32 { a[0].to_i32() | a[1].to_i32() << 8 | a[2].to_i32() << 16 | a[3].to_i32() << 24 }
+pub fn rs.i32_pow(x: i32, n: u32) -> i32 { let r: i32 = 1; for _ in 0..n { r *= x }; r }
+pub fn rs.i32_wrapping_pow(x: i32, n: u32) -> i32 { let r: i32 = 1; for _ in 0..n { r = r.wrapping_mul(x) }; r }
+pub fn rs.i32_wrapping_neg(x: i32) -> i32 { 0i32.wrapping_sub(x) }
+pub fn rs.i32_wrapping_shl(x: i32, n: u32) -> i32 { x << (n & 31).to_i32() }
+pub fn rs.i32_wrapping_shr(x: i32, n: u32) -> i32 { x >> (n & 31).to_i32() }
+pub fn rs.i32_rem_euclid(x: i32, y: i32) -> i32 { let r = x % y; if r < 0 { if y < 0 { r - y } else { r + y } } else { r } }
+pub fn rs.i32_div_euclid(x: i32, y: i32) -> i32 { let q = x / y; if x % y < 0 { if y > 0 { q - 1 } else { q + 1 } } else { q } }
+pub fn rs.i32_signum(x: i32) -> i32 { if x > 0 { 1 } else if x < 0 { -1 } else { 0 } }
+pub fn rs.i32_wrapping_rem(x: i32, y: i32) -> i32 { if y == -1 { 0 } else { x % y } }
+pub fn rs.i32_wrapping_div(x: i32, y: i32) -> i32 { if y == -1 { 0i32.wrapping_sub(x) } else { x / y } }
+pub fn rs.i32_wrapping_abs(x: i32) -> i32 { if x < 0 { 0i32.wrapping_sub(x) } else { x } }
+pub fn rs.i32_abs_diff(x: i32, y: i32) -> u32 { if x > y { x.to_u32().wrapping_sub(y.to_u32()) } else { y.to_u32().wrapping_sub(x.to_u32()) } }
+pub fn rs.i32_leading_zeros(x: i32) -> u32 { x.to_u32().leading_zeros() }
+pub fn rs.i32_trailing_zeros(x: i32) -> u32 { if x == 0 { 32 } else { x.to_u32().trailing_zeros() } }
+pub fn rs.i32_count_ones(x: i32) -> u32 { x.to_u32().popcount() }
+pub fn rs.i32_try_i(x: i64) -> Result<i32, str> { if x < -2147483648 || x > 2147483647 { .Err("out of range integral type conversion attempted") } else { .Ok(x.to_i32()) } }
+pub fn rs.i32_try_u(x: u64) -> Result<i32, str> { if x > 2147483647 { .Err("out of range integral type conversion attempted") } else { .Ok(x.to_i32()) } }
+pub fn rs.parse_i32(s: view str) -> Result<i32, str> { rs.parse_radix_i32(s, 10) }
+pub fn rs.parse_radix_i32(s: view str, radix: u32) -> Result<i32, str> {
+    if s.len() == 0 { return .Err("cannot parse integer from empty string") }
+    let neg = s.byte(0) == '-'
+    let i: u64 = if neg || s.byte(0) == '+' { 1 } else { 0 }
+    if i == s.len() { return .Err("invalid digit found in string") }
+    let v: i32 = 0
+    let r = radix.to_i32()
+    while i < s.len() {
+        let d = match rs.char_to_digit(s.byte(i).to_u32(), radix) { .Some(d) => d.to_i32(), .None => return .Err("invalid digit found in string") }
+        let m = match (try v.checked_mul(r)) { .Ok(m) => m, .Err(_) => return .Err("number too large to fit in target type") }
+        v = match (try m.checked_add(if neg { 0 - d } else { d })) { .Ok(m) => m, .Err(_) => return .Err("number too large to fit in target type") }
+        i += 1
+    }
+    .Ok(v)
+}
+pub fn rs.i64_to_be_bytes(x: i64) -> [u8; 8] { [(x >> 56).to_u8(), (x >> 48).to_u8(), (x >> 40).to_u8(), (x >> 32).to_u8(), (x >> 24).to_u8(), (x >> 16).to_u8(), (x >> 8).to_u8(), (x >> 0).to_u8()] }
+pub fn rs.i64_to_le_bytes(x: i64) -> [u8; 8] { [(x >> 0).to_u8(), (x >> 8).to_u8(), (x >> 16).to_u8(), (x >> 24).to_u8(), (x >> 32).to_u8(), (x >> 40).to_u8(), (x >> 48).to_u8(), (x >> 56).to_u8()] }
+pub fn rs.i64_from_be_bytes(a: [u8; 8]) -> i64 { a[0].to_i64() << 56 | a[1].to_i64() << 48 | a[2].to_i64() << 40 | a[3].to_i64() << 32 | a[4].to_i64() << 24 | a[5].to_i64() << 16 | a[6].to_i64() << 8 | a[7].to_i64() }
+pub fn rs.i64_from_le_bytes(a: [u8; 8]) -> i64 { a[0].to_i64() | a[1].to_i64() << 8 | a[2].to_i64() << 16 | a[3].to_i64() << 24 | a[4].to_i64() << 32 | a[5].to_i64() << 40 | a[6].to_i64() << 48 | a[7].to_i64() << 56 }
+pub fn rs.i64_pow(x: i64, n: u32) -> i64 { let r: i64 = 1; for _ in 0..n { r *= x }; r }
+pub fn rs.i64_wrapping_pow(x: i64, n: u32) -> i64 { let r: i64 = 1; for _ in 0..n { r = r.wrapping_mul(x) }; r }
+pub fn rs.i64_wrapping_neg(x: i64) -> i64 { 0i64.wrapping_sub(x) }
+pub fn rs.i64_wrapping_shl(x: i64, n: u32) -> i64 { x << (n & 63).to_i64() }
+pub fn rs.i64_wrapping_shr(x: i64, n: u32) -> i64 { x >> (n & 63).to_i64() }
+pub fn rs.i64_rem_euclid(x: i64, y: i64) -> i64 { let r = x % y; if r < 0 { if y < 0 { r - y } else { r + y } } else { r } }
+pub fn rs.i64_div_euclid(x: i64, y: i64) -> i64 { let q = x / y; if x % y < 0 { if y > 0 { q - 1 } else { q + 1 } } else { q } }
+pub fn rs.i64_signum(x: i64) -> i64 { if x > 0 { 1 } else if x < 0 { -1 } else { 0 } }
+pub fn rs.i64_wrapping_rem(x: i64, y: i64) -> i64 { if y == -1 { 0 } else { x % y } }
+pub fn rs.i64_wrapping_div(x: i64, y: i64) -> i64 { if y == -1 { 0i64.wrapping_sub(x) } else { x / y } }
+pub fn rs.i64_wrapping_abs(x: i64) -> i64 { if x < 0 { 0i64.wrapping_sub(x) } else { x } }
+pub fn rs.i64_abs_diff(x: i64, y: i64) -> u64 { if x > y { x.to_u64().wrapping_sub(y.to_u64()) } else { y.to_u64().wrapping_sub(x.to_u64()) } }
+pub fn rs.i64_leading_zeros(x: i64) -> u32 { x.to_u64().leading_zeros().to_u32() }
+pub fn rs.i64_trailing_zeros(x: i64) -> u32 { if x == 0 { 64 } else { x.to_u64().trailing_zeros().to_u32() } }
+pub fn rs.i64_count_ones(x: i64) -> u32 { x.to_u64().popcount().to_u32() }
+pub fn rs.i64_try_i(x: i64) -> Result<i64, str> { .Ok(x) }
+pub fn rs.i64_try_u(x: u64) -> Result<i64, str> { if x > 9223372036854775807 { .Err("out of range integral type conversion attempted") } else { .Ok(x.to_i64()) } }
+pub fn rs.parse_i64(s: view str) -> Result<i64, str> { rs.parse_radix_i64(s, 10) }
+pub fn rs.parse_radix_i64(s: view str, radix: u32) -> Result<i64, str> {
+    if s.len() == 0 { return .Err("cannot parse integer from empty string") }
+    let neg = s.byte(0) == '-'
+    let i: u64 = if neg || s.byte(0) == '+' { 1 } else { 0 }
+    if i == s.len() { return .Err("invalid digit found in string") }
+    let v: i64 = 0
+    let r = radix.to_i64()
+    while i < s.len() {
+        let d = match rs.char_to_digit(s.byte(i).to_u32(), radix) { .Some(d) => d.to_i64(), .None => return .Err("invalid digit found in string") }
+        let m = match (try v.checked_mul(r)) { .Ok(m) => m, .Err(_) => return .Err("number too large to fit in target type") }
+        v = match (try m.checked_add(if neg { 0 - d } else { d })) { .Ok(m) => m, .Err(_) => return .Err("number too large to fit in target type") }
+        i += 1
+    }
+    .Ok(v)
+}
+pub fn rs.parse_f32(s: view str) -> Result<f32, str> { match (try std.num.parse_f32(s)) { .Ok(v) => .Ok(v), .Err(_) => if s.len() == 0 { .Err("cannot parse float from empty string") } else { .Err("invalid float literal") } } }
+pub fn rs.powi_f32(x: f32, n: i32) -> f32 {
+    let k = n.unsigned_abs()
+    let b = x
+    let r: f32 = 1.0
+    while true {
+        if k & 1 != 0 { r *= b }
+        k >>= 1
+        if k == 0 { break }
+        b *= b
+    }
+    if n < 0 { 1.0 / r } else { r }
+}
+pub fn rs.f32_signum(x: f32) -> f32 { if x.is_nan() { x } else { (1.0f32).copysign(x) } }
+pub fn rs.f32_is_sign_negative(x: f32) -> bool { (x.to_bits() >> 31) != 0 }
+pub fn rs.f32_trunc(x: f32) -> f32 { if x < 0.0 { x.ceil() } else { x.floor() } }
+pub fn rs.f32_clamp(x: f32, lo: f32, hi: f32) -> f32 { if x < lo { lo } else if x > hi { hi } else { x } }
+pub fn rs.parse_f64(s: view str) -> Result<f64, str> { match (try std.num.parse_f64(s)) { .Ok(v) => .Ok(v), .Err(_) => if s.len() == 0 { .Err("cannot parse float from empty string") } else { .Err("invalid float literal") } } }
+pub fn rs.powi_f64(x: f64, n: i32) -> f64 {
+    let k = n.unsigned_abs()
+    let b = x
+    let r: f64 = 1.0
+    while true {
+        if k & 1 != 0 { r *= b }
+        k >>= 1
+        if k == 0 { break }
+        b *= b
+    }
+    if n < 0 { 1.0 / r } else { r }
+}
+pub fn rs.f64_signum(x: f64) -> f64 { if x.is_nan() { x } else { (1.0f64).copysign(x) } }
+pub fn rs.f64_is_sign_negative(x: f64) -> bool { (x.to_bits() >> 63) != 0 }
+pub fn rs.f64_trunc(x: f64) -> f64 { if x < 0.0 { x.ceil() } else { x.floor() } }
+pub fn rs.f64_clamp(x: f64, lo: f64, hi: f64) -> f64 { if x < lo { lo } else if x > hi { hi } else { x } }
+pub fn rs.parse_bool(s: view str) -> Result<bool, str> { if s == "true" { .Ok(true) } else if s == "false" { .Ok(false) } else { .Err("provided string was not `true` or `false`") } }
+pub fn rs.parse_char(s: view str) -> Result<u32, str> { let v = rs.chars(s); if v.len() == 1 { .Ok(v[0]) } else { .Err("cannot parse char") } }
+
+/// Paths are plain text with `/`.
+pub fn rs.path_join(a: view str, b: view str) -> str { if b.starts_with("/") || a.len() == 0 { b.to_owned() } else if b.len() == 0 && a.ends_with("/") { a.to_owned() } else if a.ends_with("/") { "$a$b" } else { "$a/$b" } }
+priv fn path_end(p: view str) -> u64 { let n = p.len(); while n > 1 && (p.byte(n - 1) == '/' || n > 2 && p.byte(n - 1) == '.' && p.byte(n - 2) == '/') { n -= 1 }; n }
+priv fn path_cut(p: view str) -> u64 { let n = path_end(p); while n > 0 && p.byte(n - 1) != '/' { n -= 1 }; n }
+pub fn rs.path_parent(p: view str) -> Option<view str> {
+    let n = path_end(p)
+    if n == 0 || n == 1 && p.byte(0) == '/' { return .None }
+    let c = path_cut(p)
+    while c > 1 && p.byte(c - 1) == '/' { c -= 1 }
+    .Some(p[0..c])
+}
+pub fn rs.path_file_name(p: view str) -> Option<view str> { let n = path_end(p); let c = path_cut(p); if c >= n || p[c..n] == ".." || p[c..n] == "." { .None } else { .Some(p[c..n]) } }
+priv fn dot(name: view str) -> Option<u64> { match rs.rfind(name, ".") { .Some(0) => .None, x => x } }
+pub fn rs.path_extension(p: view str) -> Option<view str> { let n = path_end(p); let c = path_cut(p); if rs.path_file_name(p).is_none() { return .None }; match dot(p[c..n]) { .Some(i) => .Some(p[c + i + 1..n]), .None => .None } }
+pub fn rs.path_file_stem(p: view str) -> Option<view str> { let n = path_end(p); let c = path_cut(p); if rs.path_file_name(p).is_none() { return .None }; match dot(p[c..n]) { .Some(i) => .Some(p[c..c + i]), .None => .Some(p[c..n]) } }
+pub fn rs.path_with_extension(p: view str, x: view str) -> str { let c = path_cut(p); let stem = match rs.path_file_stem(p) { .Some(s) => s.clone(), .None => return p.to_owned() }; if x.len() == 0 { "${p[0..c]}$stem" } else { "${p[0..c]}$stem.$x" } }
+pub fn rs.path_with_file_name(p: view str, x: view str) -> str { "${p[0..path_cut(p)]}$x" }
+pub fn rs.path_push(mut p: str, x: view str) { p = rs.path_join(p, x) }
+pub fn rs.path_pop(mut p: str) -> bool { match rs.path_parent(p) { .Some(d) => { let d = d.to_owned(); p = d; true }, .None => false } }
+pub fn rs.path_is_absolute(p: view str) -> bool { p.starts_with("/") }
+pub fn rs.path_components(p: view str) -> Vec<str> { let out: Vec<str> = []; if p.starts_with("/") { out.push("/") }; let v = rs.split_views(p, "/"); for i in 0..v.len() { if v[i].len() > 0 && !(v[i] == "." && i > 0) { out.push(v[i].to_owned()) } }; out }
+pub fn rs.path_starts_with(p: view str, q: view str) -> bool { let a = rs.path_components(p); let b = rs.path_components(q); rs.starts(a, b) }
+pub fn rs.path_ends_with(p: view str, q: view str) -> bool { let a = rs.path_components(p); let b = rs.path_components(q); rs.ends(a, b) }
+pub fn rs.path_strip_prefix(p: view str, q: view str) -> Result<view str, str> {
+    if !rs.path_starts_with(p, q) { return .Err("prefix not found") }
+    let at = path_end(q)
+    if q.len() == 0 { return .Ok(p) }
+    while at < p.len() && p.byte(at) == '/' { at += 1 }
+    .Ok(p[at..p.len()])
+}
+
+@derive(Copy, Eq, Show)
+pub struct rs.Range<T> { start: T, end: T }
+pub fn rs.alive<T>(a: rt.Arena<T>, h: rt.Handle<T>) -> Option<rt.Handle<T>> { if a.is_alive(h) { .Some(h) } else { .None } }
+pub fn rs.first_mut<T>(mut xs: [T]) -> Option<[T]> { if xs.len() == 0 { .None } else { .Some(xs[0..1]) } }
+pub fn rs.once_set<T>(mut l: Vec<T>, move v: T) -> Result<(), T> { if l.is_empty() { l.push(move v); .Ok(()) } else { .Err(move v) } }
+pub fn rs.match_indices(s: view str, p: view str) -> Vec<(u64, str)> {
+    let out: Vec<(u64, str)> = []
+    let i: u64 = 0
+    while i + p.len() <= s.len() {
+        if s[i..i + p.len()] == p { out.push((i, p.to_owned())); i += std.num.max(p.len(), 1) } else { i += 1 }
+    }
+    out
+}
+
+@derive(Eq, Hash, Show)
+pub struct rs.Reverse<T> { f0: T }
+impl<T: Ord> Ord for rs.Reverse<T> {
+    fn cmp(a: rs.Reverse<T>, b: rs.Reverse<T>) -> Ordering { rs.cmp(b.f0, a.f0) }
+    fn unordered(v: rs.Reverse<T>) -> bool { false }
+}
+
+/// A binary heap, greatest first.
+pub struct rs.Heap<T> { v: Vec<T> }
+pub fn rs.Heap.new<T>() -> rs.Heap<T> { rs.Heap { v: [] } }
+pub fn rs.Heap.push<T: Ord>(mut me: rs.Heap<T>, move x: T) {
+    me.v.push(move x)
+    let i = me.v.len() - 1
+    while i > 0 {
+        let up = (i - 1) / 2
+        if !(rs.cmp(me.v[i], me.v[up]) is .Greater) { break }
+        std.slice.swap(mut me.v, i, up)
+        i = up
+    }
+}
+pub fn rs.Heap.pop<T: Ord>(mut me: rs.Heap<T>) -> Option<T> {
+    let n = me.v.len()
+    if n == 0 { return .None }
+    std.slice.swap(mut me.v, 0, n - 1)
+    let out = me.v.try_pop()
+    n -= 1
+    let i: u64 = 0
+    loop {
+        let c = 2 * i + 1
+        if c >= n { break }
+        if c + 1 < n && rs.cmp(me.v[c + 1], me.v[c]) is .Greater { c += 1 }
+        if !(rs.cmp(me.v[c], me.v[i]) is .Greater) { break }
+        std.slice.swap(mut me.v, i, c)
+        i = c
+    }
+    move out
+}
+pub fn rs.text(s: view str) -> view str { s }
+pub fn rs.opt_view<T>(o: Option<T>) -> Option<view T> { match o { .Some(x) => .Some(x), .None => .None } }
+pub fn rs.opt_own(o: Option<view str>) -> Option<str> { match o { .Some(x) => .Some(x.to_owned()), .None => .None } }
+pub fn rs.split_views(s: view str, p: view str) -> Vec<view str> {
+    let out: Vec<view str> = []
+    let at: u64 = 0
+    if p.len() == 0 { return rt.panic("split by an empty text") }
+    loop {
+        match s.find_sub_in(at, s.len(), p) {
+            .Some(i) => { let x: view str = s[at..i]; out.push(x); at = i + p.len() }
+            .None => break
+        }
+    }
+    let x: view str = s[at..s.len()]
+    out.push(x)
+    out
+}
+pub fn rs.split(s: view str, p: view str) -> Vec<str> { let v = rs.split_views(s, p); let out: Vec<str> = []; out.reserve(v.len()); for i in 0..v.len() { out.push(v[i].to_owned()) }; out }
+pub fn rs.lines_views(s: view str) -> Vec<view str> {
+    let out: Vec<view str> = []
+    let at: u64 = 0
+    while at < s.len() {
+        let stop = match s.find_sub_in(at, s.len(), "\n") { .Some(i) => i, .None => s.len() }
+        let end = if stop < s.len() && stop > at && s.byte(stop - 1) == 13 { stop - 1 } else { stop }
+        let x: view str = s[at..end]
+        out.push(x)
+        at = stop + 1
+    }
+    out
+}
+pub fn rs.split_whitespace_views(s: view str) -> Vec<view str> {
+    let out: Vec<view str> = []
+    let from: u64 = 0
+    let inside = false
+    for (i, c) in s.char_indices() {
+        if rs.char_is_whitespace(c) { if inside { let x: view str = s[from..i]; out.push(x); inside = false } } else if !inside { from = i; inside = true }
+    }
+    if inside { let x: view str = s[from..s.len()]; out.push(x) }
+    out
+}
+pub fn rs.typed<T>(move x: T) -> T { move x }
+pub fn rs.ascii_lower(s: view str) -> str { s.to_owned().ascii_lower_str() }
+pub fn rs.ascii_upper(s: view str) -> str { s.to_owned().ascii_upper_str() }
+pub fn rs.replace(s: view str, a: view str, b: view str) -> str {
+    let out = std.text.with_capacity(s.len())
+    let ps = rs.split_views(s, a)
+    for i in 0..ps.len() { if i > 0 { out.push(b) }; out.push(ps[i]) }
+    out
+}
+pub fn rs.u8_saturating_add(a: u8, b: u8) -> u8 { std.num.clamp(a.to_i64() + b.to_i64(), 0, 255).to_u8() }
+pub fn rs.u8_wrapping_add(a: u8, b: u8) -> u8 { rs.u8_wrap(a.to_i64() + b.to_i64()) }
+pub fn rs.u8_saturating_sub(a: u8, b: u8) -> u8 { std.num.clamp(a.to_i64() - b.to_i64(), 0, 255).to_u8() }
+pub fn rs.u8_wrapping_sub(a: u8, b: u8) -> u8 { rs.u8_wrap(a.to_i64() - b.to_i64()) }
+pub fn rs.u8_saturating_mul(a: u8, b: u8) -> u8 { std.num.clamp(a.to_i64() * b.to_i64(), 0, 255).to_u8() }
+pub fn rs.u8_wrapping_mul(a: u8, b: u8) -> u8 { rs.u8_wrap(a.to_i64() * b.to_i64()) }
+pub fn rs.u8_wrap(x: i64) -> u8 { (x & 255).to_u8() }
+pub fn rs.u16_saturating_add(a: u16, b: u16) -> u16 { std.num.clamp(a.to_i64() + b.to_i64(), 0, 65535).to_u16() }
+pub fn rs.u16_wrapping_add(a: u16, b: u16) -> u16 { rs.u16_wrap(a.to_i64() + b.to_i64()) }
+pub fn rs.u16_saturating_sub(a: u16, b: u16) -> u16 { std.num.clamp(a.to_i64() - b.to_i64(), 0, 65535).to_u16() }
+pub fn rs.u16_wrapping_sub(a: u16, b: u16) -> u16 { rs.u16_wrap(a.to_i64() - b.to_i64()) }
+pub fn rs.u16_saturating_mul(a: u16, b: u16) -> u16 { std.num.clamp(a.to_i64() * b.to_i64(), 0, 65535).to_u16() }
+pub fn rs.u16_wrapping_mul(a: u16, b: u16) -> u16 { rs.u16_wrap(a.to_i64() * b.to_i64()) }
+pub fn rs.u16_wrap(x: i64) -> u16 { (x & 65535).to_u16() }
+pub fn rs.i8_saturating_add(a: i8, b: i8) -> i8 { std.num.clamp(a.to_i64() + b.to_i64(), -128, 127).to_i8() }
+pub fn rs.i8_wrapping_add(a: i8, b: i8) -> i8 { rs.i8_wrap(a.to_i64() + b.to_i64()) }
+pub fn rs.i8_saturating_sub(a: i8, b: i8) -> i8 { std.num.clamp(a.to_i64() - b.to_i64(), -128, 127).to_i8() }
+pub fn rs.i8_wrapping_sub(a: i8, b: i8) -> i8 { rs.i8_wrap(a.to_i64() - b.to_i64()) }
+pub fn rs.i8_saturating_mul(a: i8, b: i8) -> i8 { std.num.clamp(a.to_i64() * b.to_i64(), -128, 127).to_i8() }
+pub fn rs.i8_wrapping_mul(a: i8, b: i8) -> i8 { rs.i8_wrap(a.to_i64() * b.to_i64()) }
+pub fn rs.i8_wrap(x: i64) -> i8 { let v = x & 255; (if v > 127 { v - 256 } else { v }).to_i8() }
+pub fn rs.i16_saturating_add(a: i16, b: i16) -> i16 { std.num.clamp(a.to_i64() + b.to_i64(), -32768, 32767).to_i16() }
+pub fn rs.i16_wrapping_add(a: i16, b: i16) -> i16 { rs.i16_wrap(a.to_i64() + b.to_i64()) }
+pub fn rs.i16_saturating_sub(a: i16, b: i16) -> i16 { std.num.clamp(a.to_i64() - b.to_i64(), -32768, 32767).to_i16() }
+pub fn rs.i16_wrapping_sub(a: i16, b: i16) -> i16 { rs.i16_wrap(a.to_i64() - b.to_i64()) }
+pub fn rs.i16_saturating_mul(a: i16, b: i16) -> i16 { std.num.clamp(a.to_i64() * b.to_i64(), -32768, 32767).to_i16() }
+pub fn rs.i16_wrapping_mul(a: i16, b: i16) -> i16 { rs.i16_wrap(a.to_i64() * b.to_i64()) }
+pub fn rs.i16_wrap(x: i64) -> i16 { let v = x & 65535; (if v > 32767 { v - 65536 } else { v }).to_i16() }
+pub fn rs.find_map<T, U>(xs: [T], f: (T) -> Option<view U>) -> Option<view U> { for i in 0..xs.len() { let r = f(xs[i]); if r.is_some() { return r } }; .None }
+pub fn rs.map_at<K, V>(m: Map<K, V>, i: Option<u64>) -> Option<view V> { match i { .Some(i) => { let v = m.values_view(); let x: view V = v[i]; .Some(x) }, .None => .None } }
+pub fn rs.own_vec<T: std.Clone>(xs: [T]) -> Vec<T> { let out: Vec<T> = Vec.with_capacity(xs.len()); for i in 0..xs.len() { out.push(xs[i].clone()) }; out }
+pub fn rs.opt_text_eq(a: Option<view str>, b: Option<view str>) -> bool { match a { .Some(x) => match b { .Some(y) => x == y, .None => false }, .None => b.is_none() } }
+pub fn rs.map_index<K, V>(m: Map<K, V>, i: u64) -> Option<(view K, view V)> {
+    if i >= m.len() { return .None }
+    let ks = m.keys_view()
+    let vs = m.values_view()
+    let k: view K = ks[i]
+    let v: view V = vs[i]
+    .Some((k, v))
+}
+pub fn rs.i64_isqrt(x: i64) -> i64 {
+    let r: i64 = x.to_f64().sqrt().to_i64()
+    while r * r > x { r -= 1 }
+    while (r + 1) * (r + 1) <= x { r += 1 }
+    r
+}
+pub fn rs.u64_is_multiple_of(a: u64, b: u64) -> bool { if b == 0 { a == 0 } else { a % b == 0 } }
+pub fn rs.i32_isqrt(x: i32) -> i32 { rs.i64_isqrt(x.to_i64()).to_i32() }
+pub fn rs.back<T>(move v: Vec<T>) -> T { rs.some(v.try_pop()) }
+pub fn rs.opt_vec<T>(move o: Option<T>) -> Vec<T> { match move o { .Some(x) => [move x], .None => [] } }
+pub fn rs.opt_slice<T>(mut v: Vec<T>) -> Option<[T]> { if v.len() > 0 { .Some(v.slice_mut(0, 1)) } else { .None } }
+pub fn rs.pop<T>(mut v: Vec<T>) -> T { rs.some(v.try_pop()) }

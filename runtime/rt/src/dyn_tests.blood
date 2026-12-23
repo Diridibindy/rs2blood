@@ -1,0 +1,93 @@
+namespace rt
+
+// Worked example of the shared-dyn arena design: `Rc<RefCell<T>>` seen as `Rc<RefCell<dyn Trait>>`.
+
+struct DynBig { name: str, n: i32 }
+struct DynSmall { n: i32 }
+enum UdDyn { Small(Vec<DynSmall>), Big(Vec<DynBig>), BigRc(Handle<DynBig>), Gone }
+struct DynCx { uds: Arena<UdDyn>, bigs: Arena<DynBig>, co_Big_Ud: Map<u64, Handle<UdDyn>>, log: Vec<str> }
+trait InUd {
+    fn of(d: Handle<UdDyn>, cx: DynCx) -> Option<view Self> from { cx }
+    fn take(mut cx: DynCx, d: Handle<UdDyn>) -> Option<Vec<Self>>
+    fn give(mut cx: DynCx, d: Handle<UdDyn>, move v: Vec<Self>)
+}
+impl InUd for DynBig {
+    fn of(d: Handle<UdDyn>, cx: DynCx) -> Option<view DynBig> {
+        match cx.uds.at(d) { .Big(x) => .Some(x[0]), .BigRc(h) => .Some(cx.bigs.at(h)), _ => .None }
+    }
+    fn take(mut cx: DynCx, d: Handle<UdDyn>) -> Option<Vec<DynBig>> {
+        if cx.uds.at(d) is .BigRc(h) { return .Some(cx.bigs.take(h)) }
+        let u = cx.uds.take(d)
+        match std.mem.replace(mut u[0], .Gone) {
+            .Big(x) => .Some(move x)
+            other => { u[0] = move other; cx.uds.put(d, move u); .None }
+        }
+    }
+    fn give(mut cx: DynCx, d: Handle<UdDyn>, move v: Vec<DynBig>) {
+        if cx.uds.is_free(d) { if cx.uds.at(d) is .BigRc(h) { cx.bigs.put(h, move v); return } }
+        cx.uds.put(d, [.Big(move v)])
+    }
+}
+fn DynBig.bump(mut me: DynBig, mut cx: DynCx, by: i32) -> i32 { me.n += by; cx.log.push(me.name.clone()); me.n }
+fn DynSmall.bump(mut me: DynSmall, mut cx: DynCx, by: i32) -> i32 { me.n += by; me.n }
+/// The dyn call of a `&mut self` method: an owned variant leaves the enum, a shared one its own arena.
+fn UdDyn.bump(mut me: UdDyn, mut cx: DynCx, by: i32) -> i32 {
+    match std.mem.replace(mut me, .Gone) {
+        .Small(x) => { let r = x[0].bump(mut cx, by); me = .Small(move x); r }
+        .Big(x) => { let r = x[0].bump(mut cx, by); me = .Big(move x); r }
+        .BigRc(h) => {
+            me = .BigRc(h)
+            let x = cx.bigs.take(h)
+            let r = x[0].bump(mut cx, by)
+            cx.bigs.put(h, move x)
+            r
+        }
+        .Gone => panic("out")
+    }
+}
+fn coerce_Big_Ud(mut cx: DynCx, h: Handle<DynBig>) -> Handle<UdDyn> {
+    let old: Handle<UdDyn> = (match cx.co_Big_Ud.get_view(h.bits()) { .Some(d) => d.to_owned(), .None => Handle.dangling() })
+    if cx.uds.is_alive(old) { return old }
+    let d = cx.uds.insert(.BigRc(h))
+    cx.co_Big_Ud.insert(h.bits(), d)
+    d
+}
+fn dyn_bump(mut cx: DynCx, d: Handle<UdDyn>, by: i32) -> i32 {
+    let u = cx.uds.take(d)
+    let r = u[0].bump(mut cx, by)
+    cx.uds.put(d, move u)
+    r
+}
+test "a shared object behind a dyn handle" {
+    let cx = DynCx { uds: Arena.new(), bigs: Arena.new(), co_Big_Ud: Map.new(), log: [] }
+    let b = cx.bigs.insert(DynBig { name: "b", n: 1 })
+    let b2 = cx.bigs.insert(DynBig { name: "b2", n: 100 })
+    let d = coerce_Big_Ud(mut cx, b)
+    let e = coerce_Big_Ud(mut cx, b2)
+    assert d == coerce_Big_Ud(mut cx, b)
+    assert !(d == e)
+    // A write through the dyn handle shows in the original, and the other way round.
+    assert dyn_bump(mut cx, d, 4) == 5
+    assert cx.bigs.at(b).n == 5
+    let x = cx.bigs.take(b)
+    x[0].n = 50
+    // Out through one name is out through the other, as with one RefCell.
+    assert !cx.bigs.is_free(b)
+    cx.bigs.put(b, move x)
+    let seen: i32 = (match DynBig.of(d, cx) { .Some(v) => v.n, .None => 0 })
+    assert seen == 50
+    let t: Vec<DynBig> = DynBig.take(mut cx, d) ?? []
+    t[0].n = 7
+    DynBig.give(mut cx, d, move t)
+    assert cx.bigs.at(b).n == 7
+    // An owned object, same calls.
+    let o = cx.uds.insert(.Big([DynBig { name: "o", n: 1 }]))
+    let t: Vec<DynBig> = DynBig.take(mut cx, o) ?? []
+    t[0].n = 9
+    DynBig.give(mut cx, o, move t)
+    assert dyn_bump(mut cx, o, 1) == 10
+    let s = cx.uds.insert(.Small([DynSmall { n: 3 }]))
+    assert DynBig.take(mut cx, s).is_none()
+    assert dyn_bump(mut cx, s, 1) == 4
+    assert cx.log.len() == 2
+}

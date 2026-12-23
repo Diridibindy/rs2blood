@@ -1,0 +1,45 @@
+namespace rt
+
+// Rust's `Vec` and slice methods that `std` lacks.
+
+/// `v.last()` and `v.first()`.
+@inline pub fn rt.last<T>(v: Vec<T>) -> Option<view T> { if v.len() == 0 { .None } else { v.get_view(v.len() - 1) } }
+@inline pub fn rt.first<T>(v: Vec<T>) -> Option<view T> { v.get_view(0) }
+
+/// `v.drain(from..to).collect()`.
+pub fn rt.drain<T>(mut v: Vec<T>, from: u64, to: u64) -> Vec<T> {
+    let tail = rt.split_off(mut v, to)
+    let out = rt.split_off(mut v, from)
+    v.append_move(move tail)
+    out
+}
+/// `v.split_off(at)`.
+pub fn rt.split_off<T>(mut v: Vec<T>, at: u64) -> Vec<T> {
+    if at > v.len() { rt.panic<()>("split_off past the end") }
+    let out: Vec<T> = Vec.with_capacity(v.len() - at)
+    while v.len() > at { if v.try_pop() is .Some(x) { out.push(move x) } }
+    out.reverse()
+    out
+}
+/// `v.resize(n, x)`.
+pub fn rt.resize<T: std.Clone>(mut v: Vec<T>, n: u64, x: T) {
+    v.truncate(n)
+    while v.len() < n { v.push(x.clone()) }
+}
+/// `v.rotate_left(k)`.
+pub fn rt.rotate_left<T>(mut v: Vec<T>, k: u64) {
+    let n = v.len()
+    std.slice.rotate(mut v.slice_mut(0, n), 0, k, n)
+}
+/// `v.rotate_right(k)`.
+pub fn rt.rotate_right<T>(mut v: Vec<T>, k: u64) { rt.rotate_left(mut v, v.len() - k) }
+/// `binary_search_by_key`-style lookup: the first index whose item is not before the wanted one.
+pub fn rt.partition_point<T>(v: Vec<T>, before: T -> bool) -> u64 {
+    let lo: u64 = 0
+    let hi = v.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if before(v[mid]) { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}

@@ -1,0 +1,62 @@
+namespace rt
+
+// The input stream and hash of `oracle/src/main.rs`. An expected value in a test is what
+// `oracle/run.sh` printed for Rust over the same stream.
+
+pub struct Gen { s: u64 }
+
+@overflow(wrap)
+pub fn Gen.next(mut g: Gen) -> u64 {
+    g.s += 0x9E37_79B9_7F4A_7C15
+    let z = g.s
+    z = (z ^ (z >> 30)) * 0xBF58_476D_1CE4_E5B9
+    z = (z ^ (z >> 27)) * 0x94D0_49BB_1331_11EB
+    z ^ (z >> 31)
+}
+
+priv const SCALE64: [f64; 4] = [2.0, 8.0, 1000.0, 200.0]
+priv const SCALE32: [f32; 4] = [2.0, 8.0, 1000.0, 200.0]
+
+pub fn Gen.next_f64(mut g: Gen, i: u64) -> f64 {
+    let r = g.next()
+    if i % 2 == 0 { return std.f64.from_bits(r) }
+    ((r >> 11).to_f64() / 9007199254740992.0 - 0.5) * SCALE64[i / 2 % 4]
+}
+
+pub fn Gen.next_f32(mut g: Gen, i: u64) -> f32 {
+    let r = g.next()
+    if i % 2 == 0 { return std.f32.from_bits(r.to_u32()) }
+    ((r >> 40).to_f32() / 16777216.0 - 0.5) * SCALE32[i / 2 % 4]
+}
+
+@overflow(wrap)
+priv fn hash_add(mut h: u64, x: u64) { h = ((h ^ x) * 0x100_0000_01b3).rotate_left(23) }
+
+priv fn hash_bytes(mut h: u64, b: [u8]) {
+    for x in b { hash_add(mut h, x.to_u64()) }
+    hash_add(mut h, 256)
+}
+
+priv fn hash_f32s(f: (f32, f32) -> f32) -> str {
+    let g = Gen { s: 1 }
+    let h: u64 = 0
+    for i in 0u64..200000 {
+        let x = g.next_f32(i)
+        let r = f(x, g.next_f32(i / 2))
+        hash_add(mut h, if r.is_nan() { 0x7fc0_0000 } else { r.to_bits().to_u64() })
+    }
+    std.text.fmt_hex_u64(h, 16)
+}
+
+priv fn hash_f64s(trig: bool, f: (f64, f64) -> f64) -> str {
+    let g = Gen { s: 1 }
+    let h: u64 = 0
+    for i in 0u64..200000 {
+        let x = g.next_f64(i)
+        let y = g.next_f64(i / 2)
+        if trig && x.abs() > 1.0e8 { x = 0.5 }
+        let r = f(x, y)
+        hash_add(mut h, if r.is_nan() { 0x7ff8_0000_0000_0000 } else { r.to_bits() })
+    }
+    std.text.fmt_hex_u64(h, 16)
+}

@@ -1,0 +1,35 @@
+namespace algorithms_tests
+
+test "generic binary_search and insertion_sort" {
+    let xs: Vec<i32> = [9, 1, 5, -3, 4, 2, 0]
+    algorithms.insertion_sort(mut xs)
+    assert xs == [-3, 0, 1, 2, 4, 5, 9]
+    assert algorithms.binary_search(5i32, xs) == .Some(5)
+    assert algorithms.binary_search(7i32, xs) == .None
+}
+
+test "fused iterator sieve_primes and sum_even_squares" {
+    assert algorithms.sieve_primes(30) == [2, 3, 5, 7, 11, 13, 17, 19, 23, 29]
+    assert algorithms.sieve_primes(1) == []
+    let nums: Vec<i32> = [1, 2, 3, 4, 5, 6]
+    assert algorithms.sum_even_squares(nums) == 56
+}
+
+test "Result and ? error propagation" {
+    assert algorithms.add_parsed(" 12 ", "30") == .Ok(42)
+    assert algorithms.add_parsed("-5", "10") == .Err("must be positive")
+    assert algorithms.add_parsed("nope", "10") == .Err("not an integer")
+}
+
+test "Cell interior mutability propagation" {
+    let c = algorithms.Counter { value: 10 }
+    algorithms.bump_twice(mut c, 5)
+    assert c.value == 20
+}
+
+test "dyn Trait dispatch" {
+    let lin = algorithms.Linear { slope: 3, bias: 1 }
+    let sq = algorithms.Square {}
+    assert algorithms.apply_scorer(lin, 4) == 13
+    assert algorithms.apply_scorer(sq, 4) == 16
+}

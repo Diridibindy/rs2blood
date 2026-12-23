@@ -1,0 +1,5 @@
+/// `rt`: pure Blood runtime support for Rust code translated by `rs2blood`.
+Package {
+    name: "rt"
+    src: "src"
+}

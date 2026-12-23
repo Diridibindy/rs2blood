@@ -1,0 +1,219 @@
+namespace rt
+
+// Rust's number and string formatting, appended to `out`. `{}` is `fmt_*`, `{:?}` is `debug_*`,
+// `{:e}` is `sci_*`, `{:.N}` is `fmt_prec_*`.
+
+/// The shortest decimal of a finite value: `0.d[0]d[1].. * 10^point`.
+priv struct Shortest {
+    d: [u8; 20]
+    n: u64
+    point: i64
+    neg: bool
+}
+
+/// Reads back the text `std` prints for the shortest form.
+priv fn shortest_of(s: str) -> Shortest {
+    let r = Shortest { d: [0; 20], n: 0, point: 0, neg: false }
+    let after_dot = false
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        i += 1
+        if c == '-' {
+            r.neg = true
+        } else if c == '.' {
+            after_dot = true
+        } else if c == 'e' {
+            let neg = s.byte(i) == '-'
+            if neg { i += 1 }
+            let e: i64 = 0
+            while i < s.len() {
+                e = e * 10 + (s.byte(i) - '0').to_i64()
+                i += 1
+            }
+            r.point += if neg { -e } else { e }
+        } else if c == '0' && r.n == 0 {
+            if after_dot { r.point -= 1 }
+        } else {
+            if r.n < 20 { r.d[r.n] = c }
+            r.n += 1
+            if !after_dot { r.point += 1 }
+        }
+    }
+    while r.n > 0 && r.d[r.n - 1] == '0' { r.n -= 1 }
+    if r.n == 0 { r.point = 1 }
+    r
+}
+
+/// Whether `m * 2^e` can lie exactly halfway between two shortest candidates: it has `-e - tz`
+/// decimals, the last a 5, and half a unit in the place before is within half an ulp.
+@inline
+priv fn may_tie(m: u64, e: i64) -> bool {
+    if m == 0 { return false }
+    let q = -(e + m.trailing_zeros().to_i64())
+    -3 * e <= (q - 1) * 10
+}
+
+/// `std` settles such a tie to the even digit, Rust rounds it up.
+@overflow(wrap)
+priv fn round_tie_up(mut s: Shortest, m: u64, e: i64) {
+    if s.n == 0 { return }
+    let tz = m.trailing_zeros()
+    let q = -(e + tz.to_i64())
+    if s.n.to_i64() - s.point + 1 != q { return }
+    let odd = m >> tz
+    let d: u64 = 0
+    for i in 0..s.n { d = d * 10 + (s.d[i] - '0').to_u64() }
+    let p: u64 = 1
+    let tie = if q >= 0 {
+        for _ in 0..q.to_u64() { p *= 5 }
+        odd * p == d * 10 + 5
+    } else {
+        for _ in 0..(1 - q).to_u64() { p *= 5 }
+        (d * 2 + 1) * p == odd
+    }
+    if tie && (s.d[s.n - 1] & 1) == 0 { s.d[s.n - 1] += 1 }
+}
+
+priv fn mant64(x: f64) -> (u64, i64) {
+    let b = x.to_bits()
+    let e = ((b >> 52) & 0x7ff).to_i64()
+    let m = b & 0xf_ffff_ffff_ffff
+    if e == 0 { (m, -1074) } else { (m | 0x10_0000_0000_0000, e - 1075) }
+}
+
+priv fn mant32(x: f32) -> (u64, i64) {
+    let b = x.to_bits().to_u64()
+    let e = ((b >> 23) & 0xff).to_i64()
+    let m = b & 0x7f_ffff
+    if e == 0 { (m, -149) } else { (m | 0x80_0000, e - 150) }
+}
+
+priv fn shortest64(x: f64) -> Shortest {
+    let t: str = ""
+    t.push_f64_shortest(x)
+    let s = shortest_of(t)
+    let (m, e) = mant64(x)
+    if may_tie(m, e) { round_tie_up(mut s, m, e) }
+    s
+}
+
+priv fn shortest32(x: f32) -> Shortest {
+    let t: str = ""
+    t.push_f32_shortest(x)
+    let s = shortest_of(t)
+    let (m, e) = mant32(x)
+    if may_tie(m, e) { round_tie_up(mut s, m, e) }
+    s
+}
+
+priv fn push_digits(mut out: str, s: Shortest, from: u64, to: u64) {
+    for i in from..to { out.push_byte(if i < s.n { s.d[i] } else { '0' }) }
+}
+
+priv fn push_plain(mut out: str, s: Shortest) {
+    if s.neg { out.push("-") }
+    if s.point <= 0 {
+        out.push("0.")
+        for _ in 0..(-s.point).to_u64() { out.push("0") }
+        push_digits(mut out, s, 0, s.n)
+    } else {
+        let p = s.point.to_u64()
+        push_digits(mut out, s, 0, p)
+        if s.n > p {
+            out.push(".")
+            push_digits(mut out, s, p, s.n)
+        }
+    }
+}
+
+priv fn push_sci(mut out: str, s: Shortest) {
+    if s.neg { out.push("-") }
+    push_digits(mut out, s, 0, 1)
+    if s.n > 1 {
+        out.push(".")
+        push_digits(mut out, s, 1, s.n)
+    }
+    out.push("e")
+    out.push_i64(s.point - 1)
+}
+
+priv fn push_debug(mut out: str, s: Shortest) {
+    if s.n > 0 && (s.point > 16 || s.point < -3) {
+        push_sci(mut out, s)
+    } else {
+        push_plain(mut out, s)
+        if s.n.to_i64() <= s.point { out.push(".0") }
+    }
+}
+
+/// `{}` of an `f64`: shortest digits, never an exponent.
+pub fn rt.fmt_f64(mut out: str, x: f64) {
+    let a = x.abs()
+    let (m, e) = mant64(x)
+    if !a.is_finite() || (a == 0.0 || a >= 1.0e-4 && a < 1.0e16) && !may_tie(m, e) {
+        out.push_f64_shortest_compact(x)
+    } else {
+        push_plain(mut out, shortest64(x))
+    }
+}
+
+/// `{}` of an `f32`: shortest digits that read back as the same `f32`, never an exponent.
+pub fn rt.fmt_f32(mut out: str, x: f32) {
+    if x.is_finite() { push_plain(mut out, shortest32(x)) } else { out.push_f32_shortest(x) }
+}
+
+/// `{:?}` of an `f64`.
+pub fn rt.debug_f64(mut out: str, x: f64) {
+    let (m, e) = mant64(x)
+    if x.is_finite() && may_tie(m, e) { push_debug(mut out, shortest64(x)) } else { out.push_f64_shortest(x) }
+}
+
+/// `{:?}` of an `f32`.
+pub fn rt.debug_f32(mut out: str, x: f32) {
+    let (m, e) = mant32(x)
+    if x.is_finite() && may_tie(m, e) { push_debug(mut out, shortest32(x)) } else { out.push_f32_shortest(x) }
+}
+
+/// `{:e}` of an `f64`.
+pub fn rt.sci_f64(mut out: str, x: f64) {
+    if x.is_finite() { push_sci(mut out, shortest64(x)) } else { out.push_f64_shortest(x) }
+}
+
+/// `{:e}` of an `f32`.
+pub fn rt.sci_f32(mut out: str, x: f32) {
+    if x.is_finite() { push_sci(mut out, shortest32(x)) } else { out.push_f32_shortest(x) }
+}
+
+/// `{:.N}` of an `f64`, N up to 18.
+pub fn rt.fmt_prec_f64(mut out: str, x: f64, decimals: u64) { out.push_f64_ties_even(x, decimals.to_u8()) }
+
+/// `{:.N}` of an `f32`, N up to 18.
+pub fn rt.fmt_prec_f32(mut out: str, x: f32, decimals: u64) { out.push_f32_ties_even(x, decimals.to_u8()) }
+
+/// `{:?}` of a string. Rust also escapes unprintable characters above ASCII; those pass through.
+pub fn rt.debug_str(mut out: str, s: str) {
+    out.push("\"")
+    let from: u64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c >= 32 && c != '"' && c != '\\' && c != 127 { continue }
+        let plain: view str = s[from..i]
+        out.push(plain)
+        from = i + 1
+        if c == '"' { out.push("\\\"") }
+        else if c == '\\' { out.push("\\\\") }
+        else if c == '\n' { out.push("\\n") }
+        else if c == '\r' { out.push("\\r") }
+        else if c == '\t' { out.push("\\t") }
+        else if c == 0 { out.push("\\0") }
+        else {
+            out.push("\\u{")
+            out.push_hex_u64(c.to_u64(), 0)
+            out.push("}")
+        }
+    }
+    let rest: view str = s[from..]
+    out.push(rest)
+    out.push("\"")
+}

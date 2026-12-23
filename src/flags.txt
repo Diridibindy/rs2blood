@@ -1,0 +1,30 @@
+@derive(Copy, Eq, Hash, Default, Show)
+struct @N { f0: @T }
+
+fn @N.empty() -> @N { @N { f0: 0 } }
+fn @N.bits(me: @N) -> @T { me.f0 }
+fn @N.from_bits_retain(x: @T) -> @N { @N { f0: x } }
+fn @N.from_bits_truncate(x: @T) -> @N { @N { f0: x & @N.all().f0 } }
+fn @N.from_bits(x: @T) -> Option<@N> { if x & ~@N.all().f0 == 0 { .Some(@N { f0: x }) } else { .None } }
+fn @N.is_empty(me: @N) -> bool { me.f0 == 0 }
+fn @N.is_all(me: @N) -> bool { me.contains(@N.all()) }
+fn @N.contains(me: @N, o: @N) -> bool { me.f0 & o.f0 == o.f0 }
+fn @N.intersects(me: @N, o: @N) -> bool { me.f0 & o.f0 != 0 }
+fn @N.insert(mut me: @N, o: @N) { me.f0 |= o.f0 }
+fn @N.remove(mut me: @N, o: @N) { me.f0 = me.f0 & ~o.f0 }
+fn @N.toggle(mut me: @N, o: @N) { me.f0 = me.f0 ^ o.f0 }
+fn @N.set(mut me: @N, o: @N, on: bool) { if on { me.insert(o) } else { me.remove(o) } }
+fn @N.union(me: @N, o: @N) -> @N { @N { f0: me.f0 | o.f0 } }
+fn @N.bitor(me: @N, o: @N) -> @N { @N { f0: me.f0 | o.f0 } }
+fn @N.bitor_assign(mut me: @N, o: @N) { me.f0 = me.f0 | o.f0 }
+fn @N.intersection(me: @N, o: @N) -> @N { @N { f0: me.f0 & o.f0 } }
+fn @N.bitand(me: @N, o: @N) -> @N { @N { f0: me.f0 & o.f0 } }
+fn @N.bitand_assign(mut me: @N, o: @N) { me.f0 = me.f0 & o.f0 }
+fn @N.symmetric_difference(me: @N, o: @N) -> @N { @N { f0: me.f0 ^ o.f0 } }
+fn @N.bitxor(me: @N, o: @N) -> @N { @N { f0: me.f0 ^ o.f0 } }
+fn @N.bitxor_assign(mut me: @N, o: @N) { me.f0 = me.f0 ^ o.f0 }
+fn @N.difference(me: @N, o: @N) -> @N { @N { f0: me.f0 & ~o.f0 } }
+fn @N.sub(me: @N, o: @N) -> @N { @N { f0: me.f0 & ~o.f0 } }
+fn @N.sub_assign(mut me: @N, o: @N) { me.remove(o) }
+fn @N.complement(me: @N) -> @N { @N { f0: ~me.f0 & @N.all().f0 } }
+fn @N.not(me: @N) -> @N { @N { f0: ~me.f0 & @N.all().f0 } }

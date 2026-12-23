@@ -1,0 +1,354 @@
+//! Calls: our functions, inlined closures and argument passing.
+use crate::cx::Cx;
+use crate::fx::{Fx, E, V};
+use crate::types::K;
+use rustc_hir as hir;
+use rustc_hir::def::{CtorOf, DefKind, Res};
+use rustc_hir::ExprKind;
+use rustc_middle::ty::{self, Ty, TypeckResults};
+use rustc_span::def_id::DefId;
+
+impl<'tcx> Cx<'tcx> {
+    pub fn callee(&self, tr: &TypeckResults<'tcx>, e: E<'tcx>) -> Option<DefId> {
+        match e.kind {
+            ExprKind::MethodCall(..) => tr.type_dependent_def_id(e.hir_id),
+            ExprKind::Call(f, _) => match f.kind { ExprKind::Path(ref q) => match tr.qpath_res(q, f.hir_id) { Res::Def(DefKind::Fn | DefKind::AssocFn, d) => Some(d), _ => None }, _ => None },
+            _ => None,
+        }
+    }
+    pub fn ours_call(&self, tr: &TypeckResults<'tcx>, e: E<'tcx>) -> bool { self.callee(tr, e).is_some_and(|d| self.ours(d)) }
+}
+
+/// The text of a call to one of our functions that `fails`, without `try` or `?`.
+pub fn fails_call<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>) -> Option<String> {
+    let e = Fx::unblock(e);
+    let d = f.cx.callee(f.tr, e)?;
+    if !f.cx.ours(d) { return None; }
+    let out = f.cx.sig(d).output();
+    f.cx.fails_of(out)?;
+    let ty::Adt(_, a) = f.ety(e).kind() else { return None };
+    let ty::Adt(_, b) = f.cx.norm(f.ret_ty, f.env).kind() else { return Some(ours(f, e, d)) };
+    // The caller decides about error types; it asks only when they agree.
+    if matches!(f.ret, crate::fx::Ret::Fails(_)) && a.types().nth(1).unwrap() != b.types().nth(1).unwrap() { return None; }
+    Some(ours(f, e, d))
+}
+
+pub fn ours<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>, d: DefId) -> String {
+    let over = f.recv_over.take();
+    let tcx = f.cx.tcx;
+    let sig = f.cx.sig(d);
+    let inputs = sig.inputs();
+    let (args, method): (Vec<E<'tcx>>, bool) = match e.kind {
+        ExprKind::MethodCall(_, r, a, _) => (std::iter::once(r).chain(a.iter()).collect(), true),
+        ExprKind::Call(_, a) => (a.iter().collect(), false),
+        _ => unreachable!(),
+    };
+    let is_trait = tcx.trait_of_assoc(d).is_some() || tcx.trait_impl_of_assoc(d).is_some();
+    let mut out = vec![];
+    let half = f.half.take();
+    let kept = f.cx.kept(d);
+    let over = half.as_ref().and_then(|h| h.2.clone()).or(over);
+    if let Some(h) = &half { out = h.1.clone(); }
+    for (i, a) in args.iter().enumerate() {
+        if method && i == 0 || half.is_some() { continue; }
+        if kept.get(i) == Some(&true) { let s = f.val(a, false); out.push(format!("mut {s}")); continue; }
+        out.push(arg_in(f, a, inputs.get(i).copied(), Some(d)));
+    }
+    let sfx = half.as_ref().map_or("", |h| h.0);
+    let cx = f.cx.needs_cx.borrow().contains(&d);
+    if cx { let at = if !method && tcx.opt_associated_item(d).is_some_and(|a| a.is_method()) { 1 } else { 0 }; out.insert(at, "mut cx".into()); }
+    // Type arguments nothing else can fix.
+    let targs = {
+        let g = tcx.generics_of(d);
+        let ids: Vec<Ty<'tcx>> = g.own_params.iter().filter(|p| matches!(p.kind, ty::GenericParamDefKind::Type { .. })).map(|p| Ty::new_param(tcx, p.index, p.name)).filter(|t| f.cx.fn_bound(*t, d).is_none() && f.cx.conv_bound(*t, d).is_none()).collect();
+        let loose = ids.iter().any(|t| !inputs.iter().any(|i| i.walk().any(|x| x.as_type() == Some(*t))));
+        let nid = if let ExprKind::Call(c, _) = e.kind { c.hir_id } else { e.hir_id };
+        if loose && g.parent.is_none_or(|p| tcx.generics_of(p).own_params.iter().all(|p| matches!(p.kind, ty::GenericParamDefKind::Lifetime))) {
+            let na = f.tr.node_args(nid);
+            format!("<{}>", ids.iter().map(|t| { let ty::Param(p) = t.kind() else { unreachable!() }; na.get(p.index as usize).and_then(|a| a.as_type()).map(|t| f.ty(t)).unwrap_or("_".into()) }).collect::<Vec<_>>().join(", "))
+        } else { String::new() }
+    };
+    if method {
+        let r = args[0];
+        let recv = match over { Some(p) => p, None => recv_text(f, r, inputs[0]) };
+        // A shared value cannot be written while the callee holds `cx`: check it out.
+        let out_of = if cx && inputs[0].ref_mutability().is_some_and(|m| m.is_mut()) { crate::facts::handle_of(&recv) } else { None };
+        // The same for a static: its field steps out of `cx`.
+        let global = if cx && out_of.is_none() && recv.starts_with("cx.") && !recv.starts_with("cx.rc_") { Some(match recv.strip_suffix("[0]") { Some(b) => (b.to_string(), "own_t[0]"), None => (recv.clone(), "own_t") }) } else { None };
+        let recv = if let Some(g) = &global { g.1.to_string() } else if out_of.is_some() { "own_t[0]".to_string() } else { recv };
+        let n = f.cx.name(d).1;
+        let n = n.rsplit('.').next().unwrap().to_string() + sfx;
+        if tcx.trait_of_assoc(d).is_none() && !matches!(f.aty(r).peel_refs().kind(), ty::Adt(a, _) if f.cx.ours(a.did())) && !is_trait {
+            out.insert(0, recv);
+            return format!("{}{sfx}{targs}({})", f.cx.qual(d), out.join(", "));
+        }
+        let s = format!("{recv}.{n}{targs}({})", out.join(", "));
+        if let Some((g, _)) = global {
+            if f.cx.fails_of(sig.output()).is_some() { return f.todo("failing call on a static that steps out", e).s; }
+            let unit = f.cx.norm(sig.output(), f.env).is_unit() || f.cx.fact(d) == crate::facts::Fact::Me;
+            return format!("{{\nlet own_t = std.mem.take(mut {g})\n{}{s}\n{g} = move own_t{}\n}}", if unit { "" } else { "let res_t = " }, if unit { "" } else { "\nres_t" });
+        }
+        let Some((a, h)) = out_of else { return s };
+        if f.cx.fails_of(sig.output()).is_some() { return f.todo("failing call on a checked-out value", e).s; }
+        let unit = f.cx.norm(sig.output(), f.env).is_unit() || f.cx.fact(d) == crate::facts::Fact::Me;
+        return format!("{{\nlet h_t = {h}\nlet own_t = {a}.take(h_t)\n{}{s}\n{a}.put(h_t, move own_t){}\n}}", if unit { "" } else { "let res_t = " }, if unit { "" } else { "\nres_t" });
+    }
+    // `T::name()` through a trait names the implementing type.
+    let name = if let (Some(_), ExprKind::Call(c, _)) = (tcx.trait_of_assoc(d), e.kind) {
+        let st = f.tr.node_args(c.hir_id).types().next();
+        match st { Some(t) => { let t = f.cx.norm(t, f.env); if matches!(t.kind(), ty::Param(_)) && !t.has_self() { let s = f.ty(t); return format!("{}{sfx}<{s}>({})", f.cx.qual(d), out.join(", ")); } format!("{}.{}", if t.has_self() { "Self".into() } else { f.ty(t) }, f.cx.name(d).1.rsplit('.').next().unwrap()) } None => f.cx.qual(d) }
+    } else { f.cx.qual(d) };
+    // Inside `T.name` the bare `name` would mean itself.
+    let name = format!("{name}{sfx}");
+    let name = if !name.contains('.') && f.cx.cur_fn.borrow().ends_with(&format!(".{name}")) { let (ns, n) = f.cx.name(d); format!("{ns}.{n}{sfx}") } else { name };
+    // A static handed to a callee that holds `cx` steps out of it first.
+    if cx && out.len() > 1 && !inputs.is_empty() && inputs[0].is_ref() {
+        let (at, own) = if out[0] == "mut cx" { (1, "own_t") } else { (0, "own_t") };
+        let a = out[at].clone();
+        let (pre, place) = match a.strip_prefix("{\n").and_then(|x| x.strip_suffix("\n}")) { Some(b) => match b.rsplit_once('\n') { Some((p, l)) => (format!("{p}\n"), l.to_string()), None => (String::new(), b.to_string()) }, None => (String::new(), a) };
+        let (m, place) = match place.strip_prefix("mut ") { Some(p) => ("mut ", p.to_string()), None => ("", place) };
+        let place = place.trim().to_string();
+        if place.starts_with("cx.") && !place.starts_with("cx.rc_") && place.chars().all(|c| c.is_alphanumeric() || "_.[]".contains(c)) && f.cx.fails_of(sig.output()).is_none() {
+            let (g, x) = match place.strip_suffix("[0]") { Some(b) => (b.to_string(), format!("{m}{own}[0]")), None => (place.clone(), format!("{m}{own}")) };
+            out[at] = x;
+            let unit = f.cx.norm(sig.output(), f.env).is_unit() || f.cx.fact(d) == crate::facts::Fact::Me;
+            return format!("{{\n{pre}let own_t = std.mem.take(mut {g})\n{}{name}{targs}({})\n{g} = move own_t{}\n}}", if unit { "" } else { "let res_t = " }, out.join(", "), if unit { "" } else { "\nres_t" });
+        }
+    }
+    format!("{name}{targs}({})", out.join(", "))
+}
+
+trait HasSelf { fn has_self(&self) -> bool; }
+impl HasSelf for Ty<'_> { fn has_self(&self) -> bool { matches!(self.kind(), ty::Param(p) if p.name.as_str() == "Self") } }
+
+/// Receiver text for a dot call; `mut` is implied there.
+pub fn recv_text<'tcx>(f: &mut Fx<'_, 'tcx>, r: E<'tcx>, want: Ty<'tcx>) -> String {
+    let m = want.ref_mutability().is_some_and(|m| m.is_mut());
+    if m {
+        if let Some(p) = crate::slot::place_mut(f, r) { return p; }
+        let x = crate::pat::strip(f, r);
+        let v = f.ex(x, false);
+        if v.place { return crate::facts::writable(&v.post()); }
+        if f.ety(x).ref_mutability().is_some_and(|m| m.is_mut()) {
+            let n = f.t("s");
+            f.emit(format!("let {n} = {}", v.at(1)));
+            return if matches!(f.ety(x).peel_refs().kind(), ty::Slice(_)) { n } else { format!("{n}[0]") };
+        }
+        let n = f.t("tmp");
+        f.emit(format!("let {n} = {}", v.at(1)));
+        return n;
+    }
+    let x = crate::pat::strip(f, r);
+    let v = f.ex(x, false);
+    // `Copy` in Rust but holding text here: the callee takes its own.
+    if v.place && !want.is_ref() && f.cx.rust_copy(want, f.env) && !f.copy(want) && matches!(want.kind(), ty::Adt(..)) { return own(&v); }
+    v.post()
+}
+
+/// `arg` as one expression: helper statements stay inside it unless it must name a place.
+pub fn arg_in<'tcx>(f: &mut Fx<'_, 'tcx>, a: E<'tcx>, want: Option<Ty<'tcx>>, owner: Option<DefId>) -> String {
+    let saved = std::mem::take(&mut f.lines);
+    let s = arg(f, a, want, owner);
+    let ls = std::mem::replace(&mut f.lines, saved);
+    if ls.is_empty() { return s; }
+    if s.starts_with("mut ") { f.lines.extend(ls); return s; }
+    format!("{{\n{}\n{s}\n}}", ls.join("\n"))
+}
+
+/// An argument for a parameter declared as `want` in the callee's own signature.
+pub fn arg<'tcx>(f: &mut Fx<'_, 'tcx>, a: E<'tcx>, want: Option<Ty<'tcx>>, owner: Option<DefId>) -> String {
+    let a = Fx::unblock(a);
+    let Some(want) = want else { return f.val(a, false) };
+    // A std container keeps its own copy of borrowed text.
+    if owner.is_none() && matches!(want.kind(), ty::Param(_)) && f.cx.kind(f.aty(a).peel_refs()) == K::Str { return f.stored(a, false); }
+    let generic = matches!(want.peel_refs().kind(), ty::Param(_));
+    if let ExprKind::Closure(c) = crate::pat::strip(f, a).kind { return closure_lit(f, c); }
+    if let ExprKind::Path(hir::QPath::Resolved(_, p)) = crate::pat::strip(f, a).kind {
+        if let Res::Local(id) = p.res { if let Some(c) = f.closures.get(&id).copied() { return closure_lit(f, c); } }
+    }
+    match want.kind() {
+        ty::Ref(_, u, m) if m.is_mut() => {
+            let x = crate::pat::strip(f, a);
+            if let Some(p) = crate::slot::place_mut(f, x) { return format!("mut {p}"); }
+            let v = f.ex(x, false);
+            if v.place { return format!("mut {}", crate::facts::writable(&v.s)); }
+            let n = f.t("arg");
+            f.emit(format!("let {n} = {}", v.at(1)));
+            if f.ety(x).ref_mutability().is_some_and(|m| m.is_mut()) && !matches!(u.kind(), ty::Slice(_)) { return format!("mut {n}[0]"); }
+            format!("mut {n}")
+        }
+        ty::Ref(..) => { let x = crate::pat::strip(f, a); f.ex(x, !generic).s }
+        _ => {
+            if let Some(o) = owner {
+                match f.cx.conv_bound(want, o) {
+                    Some(("iter", _)) => return crate::iter::to_vec(f, a),
+                    Some(("", _)) => { let x = crate::pat::strip(f, a); return f.ex(x, true).s; }
+                    Some(("move", c)) => return into(f, a, c),
+                    _ => {}
+                }
+            }
+            f.val(a, !generic)
+        }
+    }
+}
+
+/// `x.into()` where the target type is `to`.
+pub fn into<'tcx>(f: &mut Fx<'_, 'tcx>, a: E<'tcx>, to: Ty<'tcx>) -> String {
+    let from = f.aty(a);
+    if f.k(from) == K::Str && f.k(to) == K::Str { return if from.is_ref() { let v = f.ex(a, true); own_str(&v) } else { f.val(a, true) }; }
+    f.val(a, true)
+}
+
+/// Owned text from a borrowed one; literals are already owned.
+pub fn own_str(v: &V) -> String {
+    if v.s.starts_with("rs.text(\"") { return own(v); }
+    if v.view { return own(v); }
+    if v.s.starts_with('"') && v.p == 100 { return v.s.clone(); }
+    if !v.place && !v.view && v.p == 100 && v.s.ends_with(')') { return v.s.clone(); }
+    own(v)
+}
+
+/// A copy of `v`. A bare name or element may be a view here, where `.clone()` would copy the borrow.
+pub fn own(v: &V) -> String {
+    if let Some(l) = v.s.strip_prefix("rs.text(\"").and_then(|s| s.strip_suffix("\")")) { return format!("\"{l}\""); }
+    let sure = !v.view && (v.s.contains('.') && v.s.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.'));
+    if sure { format!("{}.clone()", v.post()) } else { format!("rs.own({})", v.s) }
+}
+
+pub fn arg_ref<'tcx>(f: &mut Fx<'_, 'tcx>, a: E<'tcx>) -> String { let x = crate::pat::strip(f, a); f.op(x, false).s }
+
+/// A closure passed down stays a closure literal.
+pub fn closure_lit<'tcx>(f: &mut Fx<'_, 'tcx>, c: &'tcx hir::Closure<'tcx>) -> String {
+    let body = f.cx.tcx.hir_body(c.body);
+    let mut ps = vec![];
+    let mut pre = vec![];
+    for p in body.params {
+        let t = f.tr.pat_adjustments().get(p.pat.hir_id).and_then(|a| a.first()).map(|a| a.source).unwrap_or(f.tr.pat_ty(p.pat));
+        let t = f.cx.norm(t, f.env);
+        let prm = f.cx.param(t, None, f.env);
+        let n = match p.pat.kind {
+            hir::PatKind::Binding(_, id, n, None) => f.declare(id, n.as_str(), prm.ty.starts_with("view ")),
+            hir::PatKind::Wild => "_".into(),
+            _ => { let n = f.t("p"); let q = p.pat; crate::pat::conds(f, q, &V::place(n.clone())); n }
+        };
+        ps.push(if prm.mode.is_empty() || n == "_" { n } else { format!("{} {n}", prm.mode) });
+    }
+    let saved = (std::mem::replace(&mut f.ret, crate::fx::Ret::Closure), std::mem::take(&mut f.restores), std::mem::take(&mut f.loops), std::mem::replace(&mut f.inlined, 0), f.ret_ty);
+    f.ret_ty = f.ety(body.value);
+    let b = f.body(|f| { f.lines.append(&mut pre); f.tail(body.value, crate::fx::Dst::Ret) });
+    (f.ret, f.restores, f.loops, f.inlined, f.ret_ty) = saved;
+    let b = if b.is_empty() { "()".into() } else { b };
+    if b.contains('\n') { format!("{{ {} =>\n{b}\n}}", ps.join(", ")) } else { format!("{{ {} => {b} }}", ps.join(", ")) }
+}
+
+/// Pastes a closure body with its parameters bound to `args`.
+pub fn apply<'tcx>(f: &mut Fx<'_, 'tcx>, c: &'tcx hir::Closure<'tcx>, args: Vec<V>) -> V {
+    let body = f.cx.tcx.hir_body(c.body);
+    for (p, a) in body.params.iter().zip(args) {
+        let uses = count_uses(p.pat, body);
+        let a = if a.parts.is_empty() && !a.place && !matches!(p.pat.kind, hir::PatKind::Wild) && (uses > 1 || !matches!(p.pat.kind, hir::PatKind::Binding(..))) { let n = f.t("x"); f.emit(format!("let {n} = {}", a.at(1))); V { view: a.view, ..V::place(n) } } else { a };
+        crate::pat::conds(f, p.pat, &a);
+    }
+    f.inlined += 1;
+    let v = if leaves(f, body.value) { early(f, body.value) } else { value(f, body.value) };
+    f.inlined -= 1;
+    v
+}
+
+/// The expression's value, with a leading block's statements emitted in place.
+pub fn value<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>) -> V {
+    let e = Fx::unblock(e);
+    if let ExprKind::Block(b, None) = e.kind {
+        if let Some(x) = b.expr { let (stmts, _) = (b.stmts, ()); for s in stmts { f.stmt_pub(s); } return value(f, x); }
+    }
+    let t = f.ety(e);
+    if t.is_unit() || t.is_never() { f.tail(e, crate::fx::Dst::Unit); return V::atom("()"); }
+    let v = f.ex(e, false);
+    if v.place && !f.copy(f.aty(e)) && !f.aty(e).is_ref() { return V { s: format!("move {}", v.s), p: 1, ..V::default() }; }
+    v
+}
+
+/// A pasted body that uses `return` or `?`: a loop that every exit breaks out of.
+fn early<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>) -> V {
+    let label = e.hir_id;
+    let t = f.ety(e);
+    let saved = (std::mem::replace(&mut f.ret, crate::fx::Ret::Inline(label)), std::mem::replace(&mut f.ret_ty, t));
+    let restores = f.restores.len();
+    f.loops.push(crate::fx::LoopRec { label: Some(label), brk: None, cont: None, restores, val: None });
+    let b = f.body(|f| { let v = value(f, e); if t.is_unit() { f.emit("break") } else if !t.is_never() { f.emit(format!("break {}", v.at(1))) } });
+    f.loops.pop();
+    (f.ret, f.ret_ty) = saved;
+    if t.is_unit() || t.is_never() { f.emit(format!("loop {{\n{b}\n}}")); return V::atom("()"); }
+    V::bin(format!("loop {{\n{b}\n}}"), 0)
+}
+
+fn leaves<'tcx>(f: &Fx<'_, 'tcx>, e: E<'tcx>) -> bool {
+    struct S<'b, 'a, 'tcx> { f: &'b Fx<'a, 'tcx>, hit: bool }
+    impl<'tcx> hir::intravisit::Visitor<'tcx> for S<'_, '_, 'tcx> {
+        fn visit_expr(&mut self, e: E<'tcx>) {
+            match e.kind { ExprKind::Ret(_) => self.hit = true, ExprKind::Match(s, _, hir::MatchSource::TryDesugar(_)) => if let ExprKind::Call(_, [x]) = s.kind { if !self.f.cx.is_fmt_result(self.f.ety(x)) { self.hit = true; } }, ExprKind::Closure(_) => return, _ => {} }
+            hir::intravisit::walk_expr(self, e);
+        }
+    }
+    let mut s = S { f, hit: false };
+    hir::intravisit::Visitor::visit_expr(&mut s, e);
+    s.hit
+}
+
+fn count_uses<'tcx>(p: &'tcx hir::Pat<'tcx>, body: &'tcx hir::Body<'tcx>) -> usize {
+    struct C(Vec<hir::HirId>, usize);
+    impl<'v> hir::intravisit::Visitor<'v> for C {
+        fn visit_path(&mut self, p: &hir::Path<'v>, _: hir::HirId) { if let Res::Local(id) = p.res { if self.0.contains(&id) { self.1 += 1; } } }
+    }
+    let mut b = vec![];
+    crate::pat::bindings(p, &mut b);
+    let mut c = C(b.iter().map(|x| x.0).collect(), 0);
+    hir::intravisit::Visitor::visit_expr(&mut c, body.value);
+    c.1
+}
+
+/// Calls a function-valued argument: a closure literal is pasted, a path is called.
+pub fn call_fn<'tcx>(f: &mut Fx<'_, 'tcx>, func: E<'tcx>, args: Vec<V>) -> V {
+    let x = crate::pat::strip(f, func);
+    if let ExprKind::Closure(c) = x.kind { return apply(f, c, args); }
+    if let ExprKind::Path(ref q) = x.kind {
+        match f.tr.qpath_res(q, x.hir_id) {
+            Res::Local(id) => {
+                if let Some(c) = f.closures.get(&id).copied() { return apply(f, c, args); }
+                let v = f.ex(x, false);
+                return V::atom(format!("{}({})", v.post(), args.iter().map(|a| a.s.clone()).collect::<Vec<_>>().join(", ")));
+            }
+            Res::Def(DefKind::Ctor(of, _), d) => {
+                let tcx = f.cx.tcx;
+                let p = tcx.parent(d);
+                let a: Vec<String> = args.iter().map(|a| if a.place { format!("move {}", a.s) } else { a.s.clone() }).collect();
+                return if of == CtorOf::Variant { V::atom(format!("{}({})", crate::expr::variant_path(f, p), a.join(", "))) } else { V::atom(format!("{} {{ {} }}", f.cx.qual(p), a.iter().enumerate().map(|(i, a)| format!("f{i}: {a}")).collect::<Vec<_>>().join(", "))) };
+            }
+            Res::Def(DefKind::Fn | DefKind::AssocFn, d) => {
+                let sig = f.cx.sig(d);
+                if f.cx.ours(d) {
+                    let mut a: Vec<String> = args.iter().zip(sig.inputs()).map(|(a, t)| { let p = f.cx.param(*t, Some(d), f.env); if p.mode == "mut" || p.mode == "move" && a.place { format!("{} {}", p.mode, a.s) } else { a.s.clone() } }).collect();
+                    if f.cx.needs_cx.borrow().contains(&d) { let at = f.cx.tcx.opt_associated_item(d).is_some_and(|a| a.is_method()) as usize; a.insert(at, "mut cx".into()); }
+                    let s = format!("{}({})", f.cx.qual(d), a.join(", "));
+                    return if f.cx.fails_of(sig.output()).is_some() { V::bin(format!("try {s}"), 0) } else { V::atom(s) };
+                }
+                let k = f.cx.short(d);
+                let own = f.cx.norm(f.ety(x).fn_sig(f.cx.tcx).skip_binder().output(), f.env);
+                let a0 = args.first().map(|v| if v.place && !v.view { format!("move {}", v.s) } else { v.s.clone() });
+                match (k.as_str(), a0) {
+                    ("Default::default", _) => return V::atom(crate::stdmap::default_of(f, own)),
+                    (_, None) if k.ends_with("::new") && matches!(f.k(own), K::Str | K::Vec | K::Map | K::Set | K::Deque | K::BMap | K::BSet) => return V::atom(crate::stdmap::default_of(f, own)),
+                    ("Weak::upgrade", Some(_)) => { let ar = f.cx.arena(own.walk().filter_map(|a| a.as_type()).find(|t| f.k(*t) == K::Rc).unwrap_or(own), f.env); return V::atom(format!("rs.alive(cx.{ar}, {})", args[0].s)); }
+                    ("Rc::new" | "Arc::new", Some(a)) => { if matches!(f.k(own), K::Str | K::Vec) { return V::bin(a, 1); } let ar = f.cx.arena(own, f.env); return V::atom(format!("cx.{ar}.insert({a})")); }
+                    ("f32::max" | "f32::min" | "f64::max" | "f64::min", Some(_)) if args.len() == 2 => return V::atom(format!("{}.{}({})", args[0].post(), k.rsplit("::").next().unwrap(), args[1].s)),
+                    _ => {}
+                }
+                if let Some(v) = crate::stdmap::by_value(f, &k, &args) { return v; }
+                return f.todo(format!("std function as value: {k}"), func);
+            }
+            _ => {}
+        }
+    }
+    let v = f.ex(x, false);
+    V::atom(format!("{}({})", v.post(), args.iter().map(|a| a.s.clone()).collect::<Vec<_>>().join(", ")))
+}

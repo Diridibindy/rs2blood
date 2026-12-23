@@ -1,0 +1,7 @@
+/target/
+/build/
+/*.long-type-*.txt
+.blood/
+__pycache__/
+*.pyc
+.DS_Store

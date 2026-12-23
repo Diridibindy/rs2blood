@@ -1,0 +1,256 @@
+namespace rt
+
+// Rust's `str` and `String` methods where `std` copies, fails, or cuts ASCII white space only.
+// Every `view str` result borrows its first argument.
+
+priv fn space_end(s: str, from: u64, to: u64) -> u64 {
+    let i = from
+    while i < to {
+        let d = s.decode_char(i)
+        if !std.text.is_whitespace(d.c) { break }
+        i += d.len
+    }
+    i
+}
+
+priv fn space_start(s: str, from: u64, to: u64) -> u64 {
+    let i = to
+    while i > from {
+        let at = s.floor_char_boundary(i - 1)
+        if !std.text.is_whitespace(s.decode_char(at).c) { break }
+        i = at
+    }
+    i
+}
+
+/// `trim`: cuts Unicode white space.
+pub fn rt.trim(s: str) -> view str {
+    let from = space_end(s, 0, s.len())
+    s[from..space_start(s, from, s.len())]
+}
+pub fn rt.trim_start(s: str) -> view str { s[space_end(s, 0, s.len())..s.len()] }
+pub fn rt.trim_end(s: str) -> view str { s[0..space_start(s, 0, s.len())] }
+
+/// `trim_start_matches(pat)` for a non-empty string pattern.
+pub fn rt.trim_start_matches(s: str, pat: str) -> view str from s {
+    let i: u64 = 0
+    while i < s.len() && s.matches_at(i, pat) { i += pat.len() }
+    s[i..s.len()]
+}
+pub fn rt.trim_end_matches(s: str, pat: str) -> view str from s {
+    let i = s.len()
+    while i >= pat.len() && i > 0 && s.matches_at(i - pat.len(), pat) { i -= pat.len() }
+    s[0..i]
+}
+
+/// `split_whitespace`, collected.
+pub fn rt.split_whitespace(s: str) -> Vec<view str> {
+    let out: Vec<view str> = []
+    let i = space_end(s, 0, s.len())
+    while i < s.len() {
+        let from = i
+        while i < s.len() {
+            let d = s.decode_char(i)
+            if std.text.is_whitespace(d.c) { break }
+            i += d.len
+        }
+        let word: view str = s[from..i]
+        out.push(word)
+        i = space_end(s, i, s.len())
+    }
+    out
+}
+
+pub fn rt.find(s: str, pat: str) -> Option<u64> { (try s.find(pat)).ok() }
+pub fn rt.rfind(s: str, pat: str) -> Option<u64> { (try s.rfind(pat)).ok() }
+/// `find(|c| ..)`.
+pub fn rt.find_char(s: str, pred: u32 -> bool) -> Option<u64> {
+    let i: u64 = 0
+    while i < s.len() {
+        let d = s.decode_char(i)
+        if pred(d.c) { return .Some(i) }
+        i += d.len
+    }
+    .None
+}
+pub fn rt.rfind_char(s: str, pred: u32 -> bool) -> Option<u64> {
+    let i = s.len()
+    while i > 0 {
+        i = s.floor_char_boundary(i - 1)
+        if pred(s.decode_char(i).c) { return .Some(i) }
+    }
+    .None
+}
+
+pub fn rt.strip_prefix(s: str, pat: str) -> Option<view str> from s {
+    if s.starts_with(pat) { .Some(s[pat.len()..s.len()]) } else { .None }
+}
+pub fn rt.strip_suffix(s: str, pat: str) -> Option<view str> from s {
+    if s.ends_with(pat) { .Some(s[0..s.len() - pat.len()]) } else { .None }
+}
+pub fn rt.split_once(s: str, pat: str) -> Option<(view str, view str)> from s {
+    let .Some(i) = rt.find(s, pat) else { return .None }
+    .Some((s[0..i], s[i + pat.len()..s.len()]))
+}
+pub fn rt.rsplit_once(s: str, pat: str) -> Option<(view str, view str)> from s {
+    let .Some(i) = rt.rfind(s, pat) else { return .None }
+    .Some((s[0..i], s[i + pat.len()..s.len()]))
+}
+
+/// `chars().next()` and `chars().next_back()`.
+pub fn rt.first_char(s: str) -> Option<u32> { if s.is_empty() { .None } else { .Some(s.decode_char(0).c) } }
+pub fn rt.last_char(s: str) -> Option<u32> {
+    if s.is_empty() { .None } else { .Some(s.decode_char(s.floor_char_boundary(s.len() - 1)).c) }
+}
+/// `chars().collect::<Vec<char>>()`.
+pub fn rt.chars(s: str) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let d = s.decode_char(i)
+        let c: u32 = d.c
+        out.push(c)
+        i += d.len
+    }
+    out
+}
+/// `chars.iter().collect::<String>()`.
+pub fn rt.from_chars(cs: [u32]) -> str {
+    let out: str = ""
+    for c in cs { out.push_scalar(c) }
+    out
+}
+
+/// `String::truncate`, `pop`, `remove`, `insert_str` and `drain(..n)`; offsets are bytes.
+pub fn rt.str_truncate(mut s: str, n: u64) {
+    if n >= s.len() { return }
+    let t: str = s[0..n].clone()
+    s = t
+}
+pub fn rt.str_pop(mut s: str) -> Option<u32> {
+    let c = rt.last_char(s)
+    if c.is_some() { rt.str_truncate(mut s, s.floor_char_boundary(s.len() - 1)) }
+    c
+}
+pub fn rt.str_remove(mut s: str, at: u64) -> u32 {
+    let d = s.decode_char(at)
+    let out: str = ""
+    let head: view str = s[0..at]
+    let tail: view str = s[at + d.len..s.len()]
+    out.push(head)
+    out.push(tail)
+    s = out
+    d.c
+}
+pub fn rt.str_insert(mut s: str, at: u64, t: str) {
+    let out: str = std.text.with_capacity(s.len() + t.len())
+    let head: view str = s[0..at]
+    let tail: view str = s[at..s.len()]
+    out.push(head)
+    out.push(t)
+    out.push(tail)
+    s = out
+}
+pub fn rt.str_drain_front(mut s: str, n: u64) {
+    let t: str = s[n..s.len()].clone()
+    s = t
+}
+
+priv fn dec_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// Digits of `s` in `radix` after an optional sign, as Rust's integer `from_str` reads them.
+@overflow(wrap)
+priv fn parse_mag(s: str, radix: u64, signed: bool) -> Option<(bool, u64)> {
+    let i: u64 = 0
+    let neg = signed && s.len() > 0 && s.byte(0) == '-'
+    if s.len() > 0 && (neg || s.byte(0) == '+') { i = 1 }
+    if i == s.len() { return .None }
+    let v: u64 = 0
+    let top = std.u64.MAX / radix
+    while i < s.len() {
+        let c = s.byte(i)
+        let l = c | 32
+        let d: u64 = if dec_digit(c) { (c - '0').to_u64() } else if l >= 'a' && l <= 'z' { (l - 'a').to_u64() + 10 } else { 99 }
+        if d >= radix || v > top { return .None }
+        let n = v * radix + d
+        if n < d { return .None }
+        v = n
+        i += 1
+    }
+    .Some((neg, v))
+}
+
+/// `from_str_radix` for a signed type whose largest value is `max`.
+priv fn parse_signed(s: str, radix: u64, max: u64) -> Option<i64> {
+    let .Some(p) = parse_mag(s, radix, true) else { return .None }
+    if p.1 > max + (if p.0 { 1u64 } else { 0u64 }) { return .None }
+    .Some(if p.0 { neg_u64(p.1) } else { p.1.to_i64() })
+}
+@overflow(wrap)
+priv fn neg_u64(x: u64) -> i64 { (0u64 - x).to_i64() }
+priv fn parse_unsigned(s: str, radix: u64, max: u64) -> Option<u64> {
+    let .Some(p) = parse_mag(s, radix, false) else { return .None }
+    if p.1 > max { .None } else { .Some(p.1) }
+}
+
+/// `parse::<iN>()` and `from_str_radix`.
+pub fn rt.parse_radix_i8(s: str, radix: u64) -> Option<i8> { if parse_signed(s, radix, 127) is .Some(v) { .Some(v.to_i8()) } else { .None } }
+pub fn rt.parse_i8(s: str) -> Option<i8> { rt.parse_radix_i8(s, 10) }
+pub fn rt.parse_radix_i16(s: str, radix: u64) -> Option<i16> { if parse_signed(s, radix, 32767) is .Some(v) { .Some(v.to_i16()) } else { .None } }
+pub fn rt.parse_i16(s: str) -> Option<i16> { rt.parse_radix_i16(s, 10) }
+pub fn rt.parse_radix_i32(s: str, radix: u64) -> Option<i32> { if parse_signed(s, radix, 2147483647) is .Some(v) { .Some(v.to_i32()) } else { .None } }
+pub fn rt.parse_i32(s: str) -> Option<i32> { rt.parse_radix_i32(s, 10) }
+pub fn rt.parse_radix_i64(s: str, radix: u64) -> Option<i64> { if parse_signed(s, radix, 9223372036854775807) is .Some(v) { .Some(v) } else { .None } }
+pub fn rt.parse_i64(s: str) -> Option<i64> { rt.parse_radix_i64(s, 10) }
+pub fn rt.parse_radix_u8(s: str, radix: u64) -> Option<u8> { if parse_unsigned(s, radix, std.u8.MAX.to_u64()) is .Some(v) { .Some(v.to_u8()) } else { .None } }
+pub fn rt.parse_u8(s: str) -> Option<u8> { rt.parse_radix_u8(s, 10) }
+pub fn rt.parse_radix_u16(s: str, radix: u64) -> Option<u16> { if parse_unsigned(s, radix, std.u16.MAX.to_u64()) is .Some(v) { .Some(v.to_u16()) } else { .None } }
+pub fn rt.parse_u16(s: str) -> Option<u16> { rt.parse_radix_u16(s, 10) }
+pub fn rt.parse_radix_u32(s: str, radix: u64) -> Option<u32> { if parse_unsigned(s, radix, std.u32.MAX.to_u64()) is .Some(v) { .Some(v.to_u32()) } else { .None } }
+pub fn rt.parse_u32(s: str) -> Option<u32> { rt.parse_radix_u32(s, 10) }
+pub fn rt.parse_radix_u64(s: str, radix: u64) -> Option<u64> { if parse_unsigned(s, radix, std.u64.MAX) is .Some(v) { .Some(v) } else { .None } }
+pub fn rt.parse_u64(s: str) -> Option<u64> { rt.parse_radix_u64(s, 10) }
+
+/// `parse::<f64>()`: also `inf`, `infinity` and `nan` in any case, `.5` and `5.`.
+pub fn rt.parse_f64(s: str) -> Option<f64> {
+    if float_shape(s) { return (try std.num.parse_f64(s)).ok() }
+    match float_word(s) { 1 => .Some(std.f64.INFINITY), 2 => .Some(-std.f64.INFINITY), 3 => .Some(std.f64.NAN), _ => .None }
+}
+pub fn rt.parse_f32(s: str) -> Option<f32> {
+    if float_shape(s) { return (try std.num.parse_f32(s)).ok() }
+    match float_word(s) { 1 => .Some(std.f32.INFINITY), 2 => .Some(-std.f32.INFINITY), 3 => .Some(std.f32.NAN), _ => .None }
+}
+
+priv fn float_shape(s: str) -> bool {
+    let i: u64 = 0
+    let n = s.len()
+    if n > 0 && (s.byte(0) == '-' || s.byte(0) == '+') { i = 1 }
+    let digits: u64 = 0
+    while i < n && dec_digit(s.byte(i)) {
+        i += 1
+        digits += 1
+    }
+    if i < n && s.byte(i) == '.' {
+        i += 1
+        while i < n && dec_digit(s.byte(i)) {
+            i += 1
+            digits += 1
+        }
+    }
+    if digits == 0 { return false }
+    if i < n && (s.byte(i) | 32) == 'e' {
+        i += 1
+        if i < n && (s.byte(i) == '-' || s.byte(i) == '+') { i += 1 }
+        let from = i
+        while i < n && dec_digit(s.byte(i)) { i += 1 }
+        if i == from { return false }
+    }
+    i == n
+}
+
+priv fn float_word(s: str) -> u64 {
+    let neg = s.starts_with("-")
+    let w: view str = if neg || s.starts_with("+") { s[1..s.len()] } else { s[0..s.len()] }
+    if w.eq_ignore_ascii_case("inf") || w.eq_ignore_ascii_case("infinity") { return if neg { 2 } else { 1 } }
+    if w.eq_ignore_ascii_case("nan") { 3 } else { 0 }
+}

@@ -1,0 +1,111 @@
+namespace rt
+
+priv fn hash_text64(f: (mut str, f64) -> ()) -> str {
+    let g = Gen { s: 1 }
+    let h: u64 = 0
+    for i in 0u64..200000 {
+        let out: str = ""
+        f(mut out, g.next_f64(i))
+        hash_bytes(mut h, out)
+    }
+    std.text.fmt_hex_u64(h, 16)
+}
+
+priv fn hash_text32(f: (mut str, f32) -> ()) -> str {
+    let g = Gen { s: 1 }
+    let h: u64 = 0
+    for i in 0u64..200000 {
+        let out: str = ""
+        f(mut out, g.next_f32(i))
+        hash_bytes(mut h, out)
+    }
+    std.text.fmt_hex_u64(h, 16)
+}
+
+priv fn hash_chars(f: str -> str) -> str {
+    let h: u64 = 0
+    for c in 0u32..0x11_0000 {
+        if c >= 0xd800 && c < 0xe000 { continue }
+        hash_bytes(mut h, f(std.text.from_scalar(c)))
+    }
+    std.text.fmt_hex_u64(h, 16)
+}
+
+priv const EXPANDS: [(u32, u32); 28] = [(0xdf, 0xdf), (0x149, 0x149), (0x1f0, 0x1f0), (0x390, 0x390), (0x3b0, 0x3b0), (0x587, 0x587), (0x1e96, 0x1e9a), (0x1f50, 0x1f50), (0x1f52, 0x1f52), (0x1f54, 0x1f54), (0x1f56, 0x1f56), (0x1f80, 0x1faf), (0x1fb2, 0x1fb4), (0x1fb6, 0x1fb7), (0x1fbc, 0x1fbc), (0x1fc2, 0x1fc4), (0x1fc6, 0x1fc7), (0x1fcc, 0x1fcc), (0x1fd2, 0x1fd3), (0x1fd6, 0x1fd7), (0x1fe2, 0x1fe4), (0x1fe6, 0x1fe7), (0x1ff2, 0x1ff4), (0x1ff6, 0x1ff7), (0x1ffc, 0x1ffc), (0xfb00, 0xfb06), (0xfb13, 0xfb17), (0x1df95, 0x1df95)]
+
+/// Whether `to_lowercase` or `to_uppercase` gives one char, which is all `std` does. The 103
+/// others are the lower case of U+0130 and the upper case of ligatures and the like, as Rust's Unicode tables have them.
+priv fn one_to_one(s: str, lower: bool) -> bool {
+    let c = s.decode_char(0).c
+    if lower { return c != 0x130 }
+    for r in EXPANDS { if c >= r.0 && c <= r.1 { return false } }
+    true
+}
+
+test "display f64 matches Rust" { assert hash_text64({ mut o, x => fmt_f64(mut o, x) }) == "5917ed4fc34f8867" }
+test "debug f64 matches Rust" { assert hash_text64({ mut o, x => debug_f64(mut o, x) }) == "2a59bfe3778d67a8" }
+test "sci f64 matches Rust" { assert hash_text64({ mut o, x => sci_f64(mut o, x) }) == "cb042f4bf897effe" }
+test "2 decimals f64 matches Rust" { assert hash_text64({ mut o, x => fmt_prec_f64(mut o, x, 2) }) == "94e8aa4f16c16190" }
+test "0 decimals f64 matches Rust" { assert hash_text64({ mut o, x => fmt_prec_f64(mut o, x, 0) }) == "81d8999caae91387" }
+test "display f32 matches Rust" { assert hash_text32({ mut o, x => fmt_f32(mut o, x) }) == "5a3773bd31a627d0" }
+test "debug f32 matches Rust" { assert hash_text32({ mut o, x => debug_f32(mut o, x) }) == "c93c1f1c444e6150" }
+test "sci f32 matches Rust" { assert hash_text32({ mut o, x => sci_f32(mut o, x) }) == "175f7019b75cbae7" }
+test "4 decimals f32 matches Rust" { assert hash_text32({ mut o, x => fmt_prec_f32(mut o, x, 4) }) == "df8a7e354d321d36" }
+test "lower matches to_lowercase" { assert hash_chars({ s => if one_to_one(s, true) { s.lower() } else { "" } }) == "25c545413045d767" }
+test "upper matches to_uppercase" { assert hash_chars({ s => if one_to_one(s, false) { s.upper() } else { "" } }) == "ac6f7b76516352c0" }
+test "trim matches str::trim" { assert hash_chars({ s => trim("${s}a${s}").to_owned() }) == "d6ef9ebecc48d8ae" }
+test "debug strings match Rust" {
+    let h: u64 = 0
+    for c in 0u32..128 {
+        let s: str = "a"
+        s.push_scalar(c)
+        s.push("b")
+        let out: str = ""
+        debug_str(mut out, s)
+        hash_bytes(mut h, out)
+    }
+    assert std.text.fmt_hex_u64(h, 16) == "964f4528256aa983"
+}
+
+priv const NUMS: [str; 64] = ["", "1", "+1", "-1", "1.5", ".5", "5.", ".", "-.5", "+.5e3", "1e5", "1E5", "1e+5", "1e-5", "1e", "e5", " 1", "1 ",
+    "inf", "-inf", "+inf", "INF", "infinity", "Infinity", "-INFINITY", "nan", "NaN", "-nan", "+NaN", "1_000", "0x10",
+    "1f", "1.0d", "1e400", "-1e400", "1e-400", "123456789012345678901234567890", "0.1", "0.30000000000000004",
+    "2147483647", "2147483648", "-2147483648", "-2147483649", "4294967296", "-0", "+", "-", "--1", "+-1", "007",
+    "9223372036854775807", "9223372036854775808", "18446744073709551615", "18446744073709551616", "1.7976931348623157e308",
+    "16777217", "3.4028235677973366e38", "1.17549435e-38", "٣", "1\0", "255", "256", "-129", "65536"]
+
+test "parse matches Rust" {
+    let h: u64 = 0
+    for s in NUMS {
+        hash_add(mut h, match parse_f64(s) { .Some(v) => if v.is_nan() { 2 } else { v.to_bits() }, .None => 1 })
+        hash_add(mut h, match parse_f32(s) { .Some(v) => if v.is_nan() { 2 } else { v.to_bits().to_u64() }, .None => 1 })
+        hash_add(mut h, match parse_i32(s) { .Some(v) => v.to_u64(), .None => 1 << 40 })
+        hash_add(mut h, match parse_u8(s) { .Some(v) => v.to_u64(), .None => 1 << 40 })
+        hash_add(mut h, match parse_i8(s) { .Some(v) => v.to_u64(), .None => 1 << 40 })
+        hash_add(mut h, match parse_u16(s) { .Some(v) => v.to_u64(), .None => 1 << 40 })
+        hash_add(mut h, match parse_u32(s) { .Some(v) => v.to_u64(), .None => 1 << 40 })
+        hash_add(mut h, match parse_i64(s) { .Some(v) => v.to_u64(), .None => 77 })
+        hash_add(mut h, match parse_u64(s) { .Some(v) => v, .None => 77 })
+    }
+    assert std.text.fmt_hex_u64(h, 16) == "39307db793cda7af"
+}
+
+test "views cut where Rust cuts" {
+    assert split_whitespace(" a\u{a0}bc  d ").len() == 3
+    assert (split_once("k=v=w", "=") is .Some(p)) && p.0 == "k" && p.1 == "v=w"
+    assert (rsplit_once("k=v=w", "=") is .Some(p)) && p.0 == "k=v" && p.1 == "w"
+    assert trim_start_matches("aaab", "aa") == "ab" && trim_end_matches("baaa", "aa") == "ba"
+    let s: str = "żółw"
+    assert (str_pop(mut s) is .Some(c)) && c == 'w' && s == "żół"
+    assert str_remove(mut s, 2) == 243 && s == "żł"
+    str_insert(mut s, 2, "--")
+    assert s == "ż--ł"
+}
+
+test "drain and split_off match Vec" {
+    let v: Vec<str> = ["a", "b", "c", "d", "e"]
+    let mid = drain(mut v, 1, 3)
+    assert mid == ["b", "c"] && v == ["a", "d", "e"]
+    rotate_left(mut v, 1)
+    assert v == ["d", "e", "a"]
+}

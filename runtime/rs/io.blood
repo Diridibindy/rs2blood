@@ -1,0 +1,74 @@
+namespace rs
+
+// Files, clock and console behind the names the translator emits. Times are i64 nanoseconds.
+
+pub fn rs.path_exists(p: view str) -> bool needs { std.sys.Host } { std.sys.Fs.exists(p) catch { _ => false } }
+pub fn rs.path_is_file(p: view str) -> bool needs { std.sys.Host } { rs.path_kind(p) is .Some(.File) }
+pub fn rs.path_is_dir(p: view str) -> bool needs { std.sys.Host } { rs.path_kind(p) is .Some(.Dir) }
+fn rs.path_kind(p: view str) -> Option<std.sys.FileKind> needs { std.sys.Host } {
+    let s = try std.sys.Fs.stat(p)
+    match s { .Ok(s) => .Some(s.kind), .Err(_) => .None }
+}
+pub fn rs.path_canonicalize(p: view str) -> Result<str, std.sys.IoError> needs { std.sys.Host } { let p: str = rs.own(p); try std.sys.Fs.resolve(p) }
+pub fn rs.fs_read(p: view str) -> Result<Vec<u8>, std.sys.IoError> needs { std.sys.Host } { try std.sys.Fs.read(p) }
+pub fn rs.fs_read_to_string(p: view str) -> Result<str, std.sys.IoError> needs { std.sys.Host } {
+    match (try std.sys.Fs.read(p)) {
+        .Ok(b) => match rs.from_utf8(b) { .Ok(s) => .Ok(s), .Err(_) => .Err(rs.io_error(.Invalid, "stream did not contain valid UTF-8")) }
+        .Err(e) => .Err(e)
+    }
+}
+pub fn rs.fs_write(p: view str, b: [u8]) -> Result<(), std.sys.IoError> needs { std.sys.Host } { try std.sys.Fs.write(p, b.to_vec()) }
+pub fn rs.fs_create_dir_all(p: view str) -> Result<(), std.sys.IoError> needs { std.sys.Host } { try std.sys.Fs.make_dir_all(p) }
+pub fn rs.fs_create_dir(p: view str) -> Result<(), std.sys.IoError> needs { std.sys.Host } { try std.sys.Fs.create_dir(p) }
+pub fn rs.fs_remove_file(p: view str) -> Result<(), std.sys.IoError> needs { std.sys.Host } { try std.sys.Fs.remove(p) }
+pub fn rs.fs_remove_dir_all(p: view str) -> Result<(), std.sys.IoError> needs { std.sys.Host } { try std.sys.Fs.remove_tree(p) }
+pub fn rs.fs_copy(a: view str, b: view str) -> Result<u64, std.sys.IoError> needs { std.sys.Host } { try std.sys.Fs.copy_file(a, b) }
+pub fn rs.fs_rename(a: view str, b: view str) -> Result<(), std.sys.IoError> needs { std.sys.Host } { try std.sys.Fs.rename(a, b) }
+
+pub struct rs.DirEntry { path: str, name: str, kind: std.sys.FileKind }
+pub struct rs.Metadata { kind: std.sys.FileKind, len: u64, modified: i64 }
+
+pub fn rs.fs_read_dir(p: view str) -> Result<rs.Iter<Result<rs.DirEntry, std.sys.IoError>>, std.sys.IoError> needs { std.sys.Host } {
+    let p: str = rs.own(p)
+    match (try std.sys.Fs.list(p)) {
+        .Ok(es) => {
+            let out: Vec<Result<rs.DirEntry, std.sys.IoError>> = []
+            for i in 0..es.len() { out.push(.Ok(rs.DirEntry { path: rs.path_join(p, es[i].name), name: es[i].name.clone(), kind: es[i].kind })) }
+            .Ok(rs.Iter.of(move out))
+        }
+        .Err(e) => .Err(e)
+    }
+}
+pub fn rs.fs_metadata(p: view str) -> Result<rs.Metadata, std.sys.IoError> needs { std.sys.Host } {
+    match (try std.sys.Fs.stat(p)) { .Ok(s) => .Ok(rs.Metadata { kind: s.kind, len: s.len, modified: s.modified.ns }), .Err(e) => .Err(e) }
+}
+
+pub fn rs.temp_dir() -> str needs { std.sys.Host } { std.sys.temp_dir() }
+pub fn rs.current_dir() -> Result<str, std.sys.IoError> needs { std.sys.Host } { try std.sys.Fs.resolve(".") }
+pub fn rs.env_var(n: view str) -> Result<str, str> needs { std.sys.Host } { let n: str = rs.own(n); match std.sys.Env.var(n) { .Some(v) => .Ok(v), .None => .Err("environment variable not found") } }
+pub fn rs.process_id() -> u32 needs { std.sys.Host } { std.sys.Process.pid() }
+pub fn rs.exit(code: i32) needs { std.sys.Host } { std.sys.Process.exit((code & 255).to_u8()) }
+pub fn rs.eprint(s: view str) needs { std.sys.Host } { let _ = try std.sys.Stdio.write_err_bytes(rs.bytes(s)) }
+pub fn rs.print(s: view str) needs { std.sys.Host } { let _ = try std.sys.Stdio.write_out(rs.bytes(s)) }
+pub fn rs.eprintln(s: view str) needs { std.sys.Host } { rs.eprint("${s}\n") }
+pub fn rs.println(s: view str) needs { std.sys.Host } { rs.print("${s}\n") }
+
+// A message made here starts with \x01, so it is not mistaken for a path.
+pub fn rs.io_error(kind: std.sys.IoKind, text: view str) -> std.sys.IoError { std.sys.IoError { kind, path: "\u{1}${text}" } }
+pub fn rs.io_text(e: std.sys.IoError) -> str {
+    if e.path.starts_with("\u{1}") { return e.path[1..e.path.len()].clone() }
+    let s = ""
+    e.kind.show(mut s)
+    s
+}
+
+// SystemTime, Instant, Duration and jiff's Timestamp.
+pub fn rs.now() -> i64 needs { std.sys.Host } { std.sys.Clock.wall().ns }
+pub fn rs.instant() -> i64 needs { std.sys.Host } { std.sys.Clock.now().to_i64() }
+pub fn rs.since(a: i64, b: i64) -> Result<i64, i64> { if a >= b { .Ok(a - b) } else { .Err(b - a) } }
+pub fn rs.sleep(ns: i64) needs { std.sys.Host } { std.sys.Clock.sleep(std.time.Duration { ns }) }
+
+/// The process streams behind `Box<dyn io::Write>`.
+@derive(Copy, Eq, Show)
+pub enum rs.Writer { Out, Err }
+pub fn rs.Writer.push(me: rs.Writer, s: view str) needs { std.sys.Host } { match me { .Out => rs.print(s), .Err => rs.eprint(s) } }

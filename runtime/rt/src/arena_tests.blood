@@ -1,0 +1,105 @@
+namespace rt
+
+// The shape translated code takes: every arena is a field of one context.
+priv struct Cx {
+    cells: Arena<Cell>
+    players: Arena<Player>
+    order: Vec<u64>
+}
+
+priv struct Cell {
+    name: str
+    count: u64
+    owner: Handle<Player>
+}
+
+priv struct Player {
+    hp: u64
+    cell: Handle<Cell>
+    on_hit: fn(u64) -> u64
+}
+
+priv fn double(x: u64) -> u64 { x * 2 }
+
+// &mut self + context: `me` is checked out, so nested calls may touch every arena.
+priv fn player_hit(mut me: Player, mut cx: Cx, by: u64) {
+    let f = me.on_hit
+    me.hp -= f(by)
+    cx.cells.v[cx.cells.ix(me.cell)][0].count += 1
+    cx.order.push(me.hp)
+    cell_notify(me.cell, mut cx)
+}
+
+// An `Rc<RefCell<Cell>>` receiver: borrows for itself.
+priv fn cell_notify(this: Handle<Cell>, mut cx: Cx) {
+    let owner = cx.cells.at(this).owner
+    cx.order.push(if cx.players.is_free(owner) { 1 } else { 0 })
+}
+
+priv fn fixture() -> (Cx, Handle<Player>, Handle<Cell>) {
+    let cx = Cx { cells: Arena.new(), players: Arena.new(), order: [] }
+    let c = cx.cells.insert(Cell { name: "a", count: 0, owner: Handle.dangling() })
+    let p = cx.players.insert(Player { hp: 10, cell: c, on_hit: double })
+    cx.cells.v[cx.cells.ix(c)][0].owner = p
+    (move cx, p, c)
+}
+
+test "a checked-out value and the rest of the context are usable together" {
+    let (cx, p, c) = fixture()
+    let me = cx.players.take(p)
+    player_hit(mut me[0], mut cx, 3)
+    cx.players.put(p, move me)
+    cell_notify(c, mut cx)
+    assert cx.players.at(p).hp == 4
+    assert cx.cells.at(c).count == 1
+    assert cx.order == [4, 0, 1]
+}
+
+test "a freed slot is reused under a new generation" {
+    let (cx, p, c) = fixture()
+    assert cx.cells.remove(c).is_some()
+    assert !cx.cells.is_alive(c)
+    let d = cx.cells.insert(Cell { name: "b", count: 9, owner: p })
+    assert d.index == c.index && d != c
+    assert cx.cells.remove(c).is_none()
+    assert cx.cells.at(d).name == "b"
+}
+
+test "the last release frees, and removal during a checkout drops at put" {
+    let (cx, p, c) = fixture()
+    let _ = cx.cells.retain(c)
+    assert cx.cells.release(c).is_none()
+    assert cx.cells.release(c).is_some()
+    let me = cx.players.take(p)
+    assert cx.players.remove(p).is_none()
+    cx.players.put(p, move me)
+    assert cx.players.len() == 0 && !cx.players.is_alive(p)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn churn(mut cx: Cx, p: Handle<Player>) {
+    for _ in 0..100 {
+        let me = cx.players.take(p)
+        me[0].hp += 1
+        cx.players.put(p, move me)
+    }
+}
+
+test "checkout allocates nothing once warm" {
+    let (cx, p, _) = fixture()
+    let me = cx.players.take(p)
+    cx.players.put(p, move me)
+    churn(mut cx, p)
+    assert cx.players.at(p).hp == 110
+}
+
+test "try_borrow sees a checkout" {
+    let a: rt.Arena<str> = rt.Arena.new()
+    let h = a.insert("x")
+    let out: Vec<str> = a.try_take(h) ?? []
+    assert out[0] == "x"
+    assert a.try_at(h).is_none()
+    assert a.try_take(h).is_none()
+    a.put(h, move out)
+    assert a.try_at(h).is_some()
+}

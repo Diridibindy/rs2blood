@@ -1,0 +1,23 @@
+namespace rt
+
+/// Stands in for a construct the translator does not support. Prints `reason`, then traps.
+/// It has whatever type its slot expects: `let x: T = rt.todo("async block")`.
+@cold
+pub fn todo<T: ?Discard>(reason: str) -> T {
+    let _ = dbg(reason.clone())
+    let none: Option<T> = .None
+    match move none {
+        .Some(value) => value,
+        .None => {
+            assert false
+            todo<T>(reason)
+        }
+    }
+}
+
+/// `panic!`, `unreachable!` and friends: prints the message, then traps.
+@cold
+pub fn panic<T: ?Discard>(message: str) -> T { todo<T>(message) }
+
+/// The type the translator writes where it could not name one. No translated code can make a value of it.
+pub struct Opaque { priv never: () }

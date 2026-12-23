@@ -1,0 +1,92 @@
+namespace rt
+
+priv fn hash_glam(f: [f32; 32] -> Vec<f32>) -> str {
+    let g = Gen { s: 1 }
+    let h: u64 = 0
+    let a: [f32; 32] = [0.0; 32]
+    for _ in 0u64..20000 {
+        for i in 0u64..32 { a[i] = ((g.next() >> 40).to_f32() / 16777216.0 - 0.5) * SCALE32[i % 4] }
+        for x in f(a) { hash_add(mut h, if x.is_nan() { 0x7fc0_0000 } else { x.to_bits().to_u64() }) }
+    }
+    std.text.fmt_hex_u64(h, 16)
+}
+
+priv fn v3(a: [f32], i: u64) -> Vec3 { Vec3.new(a[i], a[i + 1], a[i + 2]) }
+priv fn q(a: [f32], i: u64) -> Quat { Quat.from_xyzw(a[i], a[i + 1] / 4.0, a[i + 4], a[i + 5] / 4.0).normalize() }
+priv fn m(a: [f32], i: u64) -> Mat4 {
+    let r: [f32; 16] = [0.0; 16]
+    for k in 0u64..16 { r[k] = a[i + k] }
+    Mat4.from_cols_array(r)
+}
+priv fn ls(a: [f32]) -> Vec<f32> { a.to_vec() }
+
+test "vec2 matches glam" {
+    assert hash_glam({ a =>
+        let x = Vec2.new(a[0], a[1])
+        let y = Vec2.new(a[2], a[3]);
+        [x.normalize().x, x.length(), x.rotate(y).y, x.lerp(y, a[4]).x, x.dot(y), x.distance(y)]
+    }) == "77397b266545ca01"
+}
+test "vec3 matches glam" {
+    assert hash_glam({ a =>
+        let x = v3(a, 0)
+        let y = v3(a, 4)
+        let c = x.cross(y)
+        let n = x.normalize();
+        [c.x, c.y, c.z, x.lerp(y, a[8]).x, n.y, n.z, x.dot(y), x.distance_squared(y), x.max_element(), x.div_f32(a[9]).y]
+    }) == "5cb07f2ec8e8f0d7"
+}
+test "vec4 matches glam" {
+    assert hash_glam({ a =>
+        let x = Vec4.new(a[0], a[1], a[2], a[3])
+        let y = Vec4.new(a[4], a[5], a[6], a[7]);
+        [x.dot(y), x.length(), x.normalize().x, x.normalize().w, x.lerp(y, a[8]).z]
+    }) == "dd930a7b89c91d67"
+}
+test "quat mul matches glam" { assert hash_glam({ a => ls(q(a, 0).mul(q(a, 8)).to_array()) }) == "767ecb992e76274c" }
+test "quat mul_vec3 matches glam" { assert hash_glam({ a => ls(q(a, 0).mul_vec3(v3(a, 8)).to_array()) }) == "fbdf0009447ad1cc" }
+test "quat lerp matches glam" { assert hash_glam({ a => ls(q(a, 0).lerp(q(a, 8), a[16]).to_array()) }) == "7ea17b1179ad91f6" }
+test "quat slerp matches glam" { assert hash_glam({ a => ls(q(a, 0).slerp(q(a, 8), (a[16] + 1.0) / 2.0).to_array()) }) == "1806c832d4e5a6fd" }
+test "quat slerp outside 0..1 matches glam" { assert hash_glam({ a => ls(q(a, 0).slerp(q(a, 8), a[18]).to_array()) }) == "94799e6a7d367d90" }
+test "quat from_mat3 matches glam" { assert hash_glam({ a => ls(Quat.from_mat3(Mat3.from_quat(q(a, 0))).to_array()) }) == "09cc9ffd20e35b1e" }
+test "mat3 matches glam" {
+    assert hash_glam({ a =>
+        let x = Mat3.from_cols(v3(a, 0), v3(a, 4), v3(a, 8))
+        let y = Mat3.from_cols(v3(a, 12), v3(a, 16), v3(a, 20))
+        let r = x.mul(y)
+        let i = x.inverse()
+        let v = x.mul_vec3(v3(a, 24))
+        let o: Vec<f32> = []
+        for c in [r.x_axis, r.y_axis, r.z_axis, i.x_axis, i.y_axis, i.z_axis, v] {
+            o.push(c.x)
+            o.push(c.y)
+            o.push(c.z)
+        }
+        o.push(x.determinant())
+        o
+    }) == "2ad5361da107aa19"
+}
+test "mat4 mul matches glam" { assert hash_glam({ a => ls(m(a, 0).mul(m(a, 16)).to_cols_array()) }) == "8eea431ba0dafb09" }
+test "mat4 inverse matches glam" { assert hash_glam({ a => ls(m(a, 0).inverse().to_cols_array()) }) == "0ca83f7e29ca6e88" }
+test "mat4 determinant matches glam" { assert hash_glam({ a => [m(a, 0).determinant()] }) == "cc486ca58a037d23" }
+test "mat4 points match glam" {
+    assert hash_glam({ a =>
+        let p = m(a, 0).transform_point3(v3(a, 16))
+        let v = m(a, 0).transform_vector3(v3(a, 20))
+        let t = m(a, 0).transpose().col(1);
+        [p.x, p.y, p.z, v.x, v.y, v.z, t.x, t.y, t.z, t.w]
+    }) == "0e99d7dcd6f454e7"
+}
+test "mat4 rotations match glam" {
+    assert hash_glam({ a => ls(Mat4.from_rotation_x(a[0]).mul(Mat4.from_rotation_y(a[1])).mul(Mat4.from_rotation_z(a[2])).to_cols_array()) }) == "d76c3e3fb83d6644"
+}
+test "mat4 from scale rotation translation matches glam" {
+    assert hash_glam({ a => ls(Mat4.from_scale_rotation_translation(v3(a, 16), q(a, 0), v3(a, 20)).to_cols_array()) }) == "4fda63f8d90d6b2c"
+}
+test "mat4 to scale rotation translation matches glam" {
+    assert hash_glam({ a =>
+        let (s, r, t) = Mat4.from_scale_rotation_translation(v3(a, 16), q(a, 0), v3(a, 20)).to_scale_rotation_translation();
+        [s.x, s.y, s.z, r.x, r.y, r.z, r.w, t.x, t.y, t.z]
+    }) == "55e1ccf232422bba"
+}
+test "mat4 orthographic matches glam" { assert hash_glam({ a => ls(Mat4.orthographic_rh(a[0], a[1], a[2], a[3], a[4], a[5]).to_cols_array()) }) == "9daaed8b3940687e" }

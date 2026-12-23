@@ -1,0 +1,45 @@
+namespace rt
+
+test "sin_f32 matches Rust" { assert hash_f32s({ x, _ => sin_f32(x) }) == "31da6f623f6c3362" }
+test "cos_f32 matches Rust" { assert hash_f32s({ x, _ => cos_f32(x) }) == "cf85cb111e62af52" }
+test "tan_f32 matches Rust" { assert hash_f32s({ x, _ => x.tan() }) == "51b30c8e82fbdeed" }
+test "asin_f32 matches Rust" { assert hash_f32s({ x, _ => x.asin() }) == "655b6ac4c659ecd1" }
+test "acos_f32 matches Rust" { assert hash_f32s({ x, _ => x.acos() }) == "8bc67c879d053860" }
+test "atan2_f32 matches Rust" { assert hash_f32s({ x, y => x.atan2(y) }) == "54ce3f0d70cfcc71" }
+test "hypot_f32 matches Rust" { assert hash_f32s({ x, y => x.hypot(y) }) == "71503e5466f50e42" }
+test "exp_f32 matches Rust" { assert hash_f32s({ x, _ => exp_f32(x) }) == "4fc79ae2af45d91b" }
+test "exp2_f32 matches Rust" { assert hash_f32s({ x, _ => exp2_f32(x) }) == "e8d408070b47f56c" }
+test "ln_f32 matches Rust" { assert hash_f32s({ x, _ => ln_f32(x) }) == "fdd4a3fd737a16ee" }
+test "log2_f32 matches Rust" { assert hash_f32s({ x, _ => log2_f32(x) }) == "3bcdd77a7aca8202" }
+test "powf_f32 matches Rust" { assert hash_f32s({ x, y => powf_f32(x, y) }) == "30b3c11f1972579e" }
+test "round_f32 matches Rust" { assert hash_f32s({ x, _ => x.round() }) == "96085fcb9cd24e4c" }
+test "rem_f32 matches Rust" { assert hash_f32s({ x, y => x % y }) == "11d89ed7b6366a98" }
+test "rem_euclid_f32 matches Rust" { assert hash_f32s({ x, y => x.rem_euclid(y) }) == "ac5c5d5fd74dd283" }
+test "to_radians_f32 matches Rust" { assert hash_f32s({ x, _ => to_radians_f32(x) }) == "f95e5bdc196c16c2" }
+test "to_degrees_f32 matches Rust" { assert hash_f32s({ x, _ => to_degrees_f32(x) }) == "00b10aaef1adfb61" }
+test "sin_f64 matches Rust" { assert hash_f64s(true, { x, _ => sin_f64(x) }) == "a6bf9cd19a8c1999" }
+test "cos_f64 matches Rust" { assert hash_f64s(true, { x, _ => cos_f64(x) }) == "ced67124d2ec487b" }
+test "hypot_f64 matches Rust" { assert hash_f64s(false, { x, y => hypot_f64(x, y) }) == "3a356075853e45b8" }
+test "exp_f64 matches Rust" { assert hash_f64s(false, { x, _ => exp_f64(x) }) == "f00a8dae4bff625c" }
+test "ln_f64 matches Rust" { assert hash_f64s(false, { x, _ => ln_f64(x) }) == "6df0fac9b1a8ab15" }
+test "log10_f64 matches Rust" { assert hash_f64s(false, { x, _ => log10_f64(x) }) == "10697ff05247b456" }
+test "powf_f64 matches Rust" { assert hash_f64s(false, { x, y => powf_f64(x, y) }) == "b02fec259c89c65a" }
+test "round_f64 matches Rust" { assert hash_f64s(false, { x, _ => x.round() }) == "8f3ba22a077abdd3" }
+test "rem_euclid_f64 matches Rust" { assert hash_f64s(false, { x, y => x.rem_euclid(y) }) == "b00710c571cc809b" }
+test "to_radians_f64 matches Rust" { assert hash_f64s(false, { x, _ => to_radians_f64(x) }) == "68a6516cdd4e01ff" }
+test "to_degrees_f64 matches Rust" { assert hash_f64s(false, { x, _ => to_degrees_f64(x) }) == "4e0c36c680c29c33" }
+test "min_f32 matches Rust" { assert hash_f32s({ x, y => x.min(y) }) == "b558c4a913e58954" }
+test "max_f32 matches Rust" { assert hash_f32s({ x, y => x.max(y) }) == "366d1315e96650ba" }
+test "signum_f32 matches Rust" { assert hash_f32s({ x, _ => x.signum() }) == "6016e3bd1a7d7880" }
+test "fract_f32 matches Rust" { assert hash_f32s({ x, _ => x.fract() }) == "bd220f969732bae3" }
+test "floor_f32 matches Rust" { assert hash_f32s({ x, _ => x.floor() }) == "0fecfd288dc840a2" }
+test "ceil_f32 matches Rust" { assert hash_f32s({ x, _ => x.ceil() }) == "75849ec3b1b767f8" }
+test "trunc_f32 matches Rust" { assert hash_f32s({ x, _ => x.trunc() }) == "e882a172bc2bb24d" }
+test "powi_f32 matches Rust" { assert hash_f32s({ x, y => powi_f32(x, y.to_i32() % 9) }) == "3b8706b2f90cf609" }
+test "sqrt_f32 matches Rust" { assert hash_f32s({ x, _ => x.sqrt() }) == "9846a39b56d2609a" }
+test "cast_i32_f32 matches Rust" { assert hash_f32s({ x, _ => x.to_i32().to_f32() }) == "8b17be36b032e43c" }
+test "cast_u8_f32 matches Rust" { assert hash_f32s({ x, _ => x.to_u8().to_f32() }) == "4c641decf4b0743c" }
+test "cast_i64_f32 matches Rust" { assert hash_f32s({ x, _ => x.to_i64().to_f32() }) == "a4fcfdad935d1aba" }
+test "powi_f64 matches Rust" { assert hash_f64s(false, { x, y => powi_f64(x, y.to_i32() % 9) }) == "c449fbbb17bf9f6d" }
+test "cast_i64_f64 matches Rust" { assert hash_f64s(false, { x, _ => x.to_i64().to_f64() }) == "94d64dc4ad4c590f" }
+test "cast_f32_f64 matches Rust" { assert hash_f64s(false, { x, _ => x.to_f32().to_f64() }) == "3685b4477b08b231" }

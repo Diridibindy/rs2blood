@@ -1,0 +1,550 @@
+namespace rt
+
+// Rust's `f32::sin` and friends call glibc, and glibc's results are not always the correctly
+// rounded ones, so `std.f32.sin` differs in the last bit for about one input in eight. These are
+// glibc 2.44's algorithms (the ARM optimized routines, and IBM's sin/cos), with the fused
+// multiply-adds its x86-64 FMA builds use. Every function here is checked against Rust bit for bit.
+
+@inline(always)
+priv fn fma(a: f64, b: f64, c: f64) -> f64 { std.f64.fma(a, b, c) }
+
+@inline(always)
+priv fn bits(x: u64) -> f64 { std.f64.from_bits(x) }
+
+@inline(always)
+priv fn abstop12(x: f32) -> u32 { (x.to_bits() >> 20) & 0x7ff }
+
+/// 4/pi in 192 bits, eight new bits per entry.
+priv const INV_PIO4: [u32; 24] = [
+    0xa2, 0xa2f9, 0xa2f983, 0xa2f9836e, 0xf9836e4e, 0x836e4e44, 0x6e4e4415, 0x4e441529,
+    0x441529fc, 0x1529fc27, 0x29fc2757, 0xfc2757d1, 0x2757d1f5, 0x57d1f534, 0xd1f534dd, 0xf534ddc0,
+    0x34ddc0db, 0xddc0db62, 0xc0db6295, 0xdb629599, 0x6295993c, 0x95993c43, 0x993c4390, 0x3c439041,
+]
+
+/// `odd` picks the cosine polynomial; `neg` its negated copy (the sine's sign is already in `x`).
+@inline(always)
+priv fn sincosf_poly(x: f64, x2: f64, neg: bool, odd: bool) -> f32 {
+    if !odd {
+        let x3 = x * x2
+        let s1 = 0.008332178146138854 + x2 * -0.00019517298981385725
+        let s = x + x3 * -0.16666654943701084
+        return (s + (x3 * x2) * s1).to_f32()
+    }
+    let x4 = x2 * x2
+    let c2 = -0.001388676379437604 + x2 * 2.4390450703564542e-05
+    let c1 = 1.0 + x2 * -0.49999999725108224
+    let c = c1 + x4 * 0.041666623324344516
+    let r = c + (x4 * x2) * c2
+    (if neg { -r } else { r }).to_f32()
+}
+
+/// sin for `shift` 0, cos for 1.
+@inline(always)
+@overflow(wrap)
+priv fn sincosf(y: f32, shift: u32) -> f32 {
+    let x: f64 = y.to_f64()
+    let top = abstop12(y)
+    if top < 0x3f4 {
+        if top < 0x398 { return if shift == 0 { y } else { 1.0 } }
+        return sincosf_poly(x, x * x, false, shift != 0)
+    }
+    if top < 0x42f {
+        let r = x * 10680707.430881744
+        let n = (r.to_i32() + 0x800000) >> 24
+        let z = x - n.to_f64() * 1.5707963267948966
+        let q = n.to_u32()
+        let s: f64 = if ((q + 1) & 2) != 0 { -1.0 } else { 1.0 }
+        return sincosf_poly(z * s, z * z, (q & 2) != 0, ((q ^ shift) & 1) != 0)
+    }
+    if top < 0x7f8 {
+        let xi = y.to_bits()
+        let sign = xi >> 31
+        let at = ((xi >> 26) & 15).to_u64()
+        let m = ((xi & 0xff_ffff) | 0x80_0000) << ((xi >> 23) & 7)
+        let res0 = (m * INV_PIO4[at]).to_u64()
+        let res1 = m.to_u64() * INV_PIO4[at + 4].to_u64()
+        let res2 = m.to_u64() * INV_PIO4[at + 8].to_u64()
+        let r = ((res2 >> 32) | (res0 << 32)) + res1
+        let n = (r + (1u64 << 61)) >> 62
+        let z = (r - (n << 62)).to_i64().to_f64() * 3.4061215800865545e-19
+        let q = n.to_u32() + sign
+        let s: f64 = if ((q + 1) & 2) != 0 { -1.0 } else { 1.0 }
+        return sincosf_poly(z * s, z * z, (q & 2) != 0, ((n.to_u32() ^ shift) & 1) != 0)
+    }
+    std.f32.NAN
+}
+
+pub fn sin_f32(x: f32) -> f32 { sincosf(x, 0) }
+pub fn cos_f32(x: f32) -> f32 { sincosf(x, 1) }
+
+@overflow(wrap)
+pub fn exp_f32(x: f32) -> f32 {
+    let abstop = abstop12(x)
+    if abstop >= 0x42b {
+        if x.to_bits() == 0xff80_0000 { return 0.0 }
+        if abstop >= 0x7f8 { return x + x }
+        if x > 88.72283172607422 { return std.f32.INFINITY }
+        if x < -103.97207641601562 { return 0.0 }
+    }
+    let z: f64 = 46.16624130844683 * x.to_f64()
+    let kd = z + 6755399441055744.0
+    let ki = kd.to_bits()
+    let r = z - (kd - 6755399441055744.0)
+    let s = bits(EXP2F[ki & 31] + (ki << 47))
+    let y = (1.6938359250920212e-06 * r + 0.00023459809789509004) * (r * r) + (0.021660849396613134 * r + 1.0)
+    (y * s).to_f32()
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn exp2f_core(xd: f64, sign_bias: u64) -> f64 {
+    let kd = xd + 211106232532992.0
+    let ki = kd.to_bits()
+    let r = xd - (kd - 211106232532992.0)
+    let s = bits(EXP2F[ki & 31] + ((ki + sign_bias) << 47))
+    let y = (0.05550361559341535 * r + 0.2402284522445722) * (r * r) + (0.6931471806916203 * r + 1.0)
+    y * s
+}
+
+pub fn exp2_f32(x: f32) -> f32 {
+    let abstop = abstop12(x)
+    if abstop >= 0x430 {
+        if x.to_bits() == 0xff80_0000 { return 0.0 }
+        if abstop >= 0x7f8 { return x + x }
+        if x > 0.0 { return std.f32.INFINITY }
+        if x <= -150.0 { return 0.0 }
+    }
+    exp2f_core(x.to_f64(), 0).to_f32()
+}
+
+/// Bits of a positive finite `x`, with a subnormal's exponent made negative; `.None` when the
+/// logarithm is a special value.
+@inline(always)
+@overflow(wrap)
+priv fn logf_bits(x: f32) -> Option<u32> {
+    let ix = x.to_bits()
+    if ix - 0x0080_0000 < 0x7f80_0000 - 0x0080_0000 { return .Some(ix) }
+    if ix == 0 || ix >= 0x7f80_0000 { return .None }
+    .Some((x * 8388608.0).to_bits() - (23u32 << 23))
+}
+
+priv fn logf_special(x: f32) -> f32 {
+    if x == 0.0 { -std.f32.INFINITY } else if x == std.f32.INFINITY { x } else { std.f32.NAN }
+}
+
+@overflow(wrap)
+pub fn ln_f32(x: f32) -> f32 {
+    if x == 1.0 { return 0.0 }
+    let .Some(ix) = logf_bits(x) else { return logf_special(x) }
+    let tmp = ix - 0x3f33_0000
+    let i = ((tmp >> 19) & 15).to_u64() * 2
+    let k = tmp.to_i32() >> 23
+    let z: f64 = std.f32.from_bits(ix - (tmp & 0xff80_0000)).to_f64()
+    let r = z * LOGF[i] - 1.0
+    let y0 = LOGF[i + 1] + k.to_f64() * 0.6931471805599453
+    let r2 = r * r
+    let y = -0.25089342214237154 * r2 + (0.333456765744066 * r + -0.4999997485802103)
+    (y * r2 + (y0 + r)).to_f32()
+}
+
+@overflow(wrap)
+pub fn log2_f32(x: f32) -> f32 {
+    if x == 1.0 { return 0.0 }
+    let .Some(ix) = logf_bits(x) else { return logf_special(x) }
+    let tmp = ix - 0x3f33_0000
+    let i = ((tmp >> 19) & 15).to_u64() * 2
+    let k = tmp.to_i32() >> 23
+    let z: f64 = std.f32.from_bits(ix - (tmp & 0xff80_0000)).to_f64()
+    let r = z * LOG2F[i] - 1.0
+    let y0 = LOG2F[i + 1] + k.to_f64()
+    let r2 = r * r
+    let y = -0.36051725506874704 * r2 + (0.4811247078767291 * r + -0.7213476299867769)
+    (y * r2 + (1.4426950186867042 * r + y0)).to_f32()
+}
+
+/// 0 when `y` is not an integer, 1 when odd, 2 when even.
+priv fn powf_parity(iy: u32) -> u32 {
+    let e = (iy >> 23) & 0xff
+    if e < 0x7f { return 0 }
+    if e > 0x7f + 23 { return 2 }
+    let bit: u32 = 1u32 << (0x7f + 23 - e)
+    if (iy & (bit - 1)) != 0 { return 0 }
+    if (iy & bit) != 0 { 1 } else { 2 }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn zeroinfnan32(i: u32) -> bool { 2 * i - 1 >= 0xfeff_ffff }
+
+@overflow(wrap)
+pub fn powf_f32(x: f32, y: f32) -> f32 {
+    let ix = x.to_bits()
+    let iy = y.to_bits()
+    let sign_bias: u64 = 0
+    if ix - 0x0080_0000 >= 0x7f80_0000 - 0x0080_0000 || zeroinfnan32(iy) {
+        if zeroinfnan32(iy) {
+            if 2 * iy == 0 || ix == 0x3f80_0000 { return 1.0 }
+            if 2 * ix > 0xff00_0000 || 2 * iy > 0xff00_0000 { return x + y }
+            if 2 * ix == 0x7f00_0000 { return 1.0 }
+            if (2 * ix < 0x7f00_0000) == ((iy & 0x8000_0000) == 0) { return 0.0 }
+            return y * y
+        }
+        if zeroinfnan32(ix) {
+            let x2: f32 = x * x
+            if (ix & 0x8000_0000) != 0 && powf_parity(iy) == 1 { x2 = -x2 }
+            return if (iy & 0x8000_0000) != 0 { 1.0 / x2 } else { x2 }
+        }
+        if (ix & 0x8000_0000) != 0 {
+            let parity = powf_parity(iy)
+            if parity == 0 { return std.f32.NAN }
+            if parity == 1 { sign_bias = 0x10000 }
+            ix &= 0x7fff_ffff
+        }
+        if ix < 0x0080_0000 {
+            ix = ((x * 8388608.0).to_bits() & 0x7fff_ffff) - (23u32 << 23)
+        }
+    }
+    let tmp = ix - 0x3f33_0000
+    let i = ((tmp >> 19) & 15).to_u64() * 2
+    let top = tmp & 0xff80_0000
+    let k = top.to_i32() >> 23
+    let r = std.f32.from_bits(ix - top).to_f64() * POWF_LOG2[i] - 1.0
+    let y0 = POWF_LOG2[i + 1] + k.to_f64()
+    let r2 = r * r
+    let a = 0.288457581109214 * r + -0.36092606229713164
+    let p = 0.480898481472577 * r + -0.7213474675006291
+    let q = p * r2 + (1.4426950408774342 * r + y0)
+    let ylogx = y.to_f64() * (a * (r2 * r2) + q)
+    if ylogx >= 126.0 || ylogx <= -126.0 {
+        let inf: f32 = if sign_bias != 0 { -std.f32.INFINITY } else { std.f32.INFINITY }
+        if ylogx > 127.99999995700433 { return inf }
+        if ylogx <= -150.0 { return if sign_bias != 0 { -0.0 } else { 0.0 } }
+    }
+    exp2f_core(ylogx, sign_bias).to_f32()
+}
+
+// ---- f64 ----
+
+priv const BIG: f64 = 52776558133248.0
+
+@inline(always)
+priv fn do_cos(x0: f64, dx0: f64) -> f64 {
+    let dx = if x0 < 0.0 { -dx0 } else { dx0 }
+    let u = BIG + x0.abs()
+    let x = x0.abs() - (u - BIG) + dx
+    let xx = x * x
+    let s = fma(x * xx, fma(xx, 8.33333214285722277379541354343671E-03, -1.66666666666664880952546298448555E-01), x)
+    let c = xx * fma(xx, fma(xx, 1.38888874007937613028114285595617E-03, -4.16666666666664434524222570944589E-02), 4.99999999999999999999950396842453E-01)
+    let k = (u.to_bits() & 0xffff_ffff) << 2
+    let sn = bits(SINCOS[k])
+    let ssn = bits(SINCOS[k + 1])
+    let cs = bits(SINCOS[k + 2])
+    let ccs = bits(SINCOS[k + 3])
+    cs + fma(-sn, s, fma(-cs, c, fma(-s, ssn, ccs)))
+}
+
+@inline(always)
+priv fn do_sin(x0: f64, dx0: f64) -> f64 {
+    if x0.abs() < 0.126 {
+        let xx = x0 * x0
+        let p = fma(fma(fma(fma(-2.5022014848318398e-08, xx, 2.755729806860771e-06), xx, -0.00019841269834414642), xx, 0.008333333333332329), xx, -0.16666666666666666)
+        return x0 + fma(fma(p, x0, -(0.5 * dx0)), xx, dx0)
+    }
+    let dx = if x0 <= 0.0 { -dx0 } else { dx0 }
+    let u = BIG + x0.abs()
+    let x = x0.abs() - (u - BIG)
+    let xx = x * x
+    let s = x + fma(x * xx, fma(xx, 8.33333214285722277379541354343671E-03, -1.66666666666664880952546298448555E-01), dx)
+    let c = fma(x, dx, xx * fma(xx, fma(xx, 1.38888874007937613028114285595617E-03, -4.16666666666664434524222570944589E-02), 4.99999999999999999999950396842453E-01))
+    let k = (u.to_bits() & 0xffff_ffff) << 2
+    let sn = bits(SINCOS[k])
+    let ssn = bits(SINCOS[k + 1])
+    let cs = bits(SINCOS[k + 2])
+    let ccs = bits(SINCOS[k + 3])
+    (sn + fma(cs, s, fma(-sn, c, fma(s, ccs, ssn)))).copysign(x0)
+}
+
+/// The quadrant path for 2.43 < |x| < 1.05e8; `shift` 1 gives the cosine.
+@inline(always)
+priv fn sincos_reduced(x: f64, shift: u64) -> f64 {
+    let t = fma(x, 0.6366197723675814, 6755399441055744.0)
+    let xn = t - 6755399441055744.0
+    let y = fma(-xn, -1.3909067564377153e-08, fma(-xn, 1.5707963407039642, x))
+    let t2 = fma(-xn, -4.97899623147991e-17, y)
+    let db = fma(-xn, -4.97899623147991e-17, y - t2)
+    let b = fma(-xn, -1.9034889620193266e-25, t2)
+    let da = db + fma(-xn, -1.9034889620193266e-25, t2 - b)
+    let n = (t.to_bits() & 3) + shift
+    let r = if (n & 1) != 0 { do_cos(b, da) } else { do_sin(b, da) }
+    if (n & 2) != 0 { -r } else { r }
+}
+
+pub fn sin_f64(x: f64) -> f64 {
+    let k = (x.to_bits() >> 32) & 0x7fff_ffff
+    if k < 0x3e500000 { return x }
+    if k < 0x3feb6000 { return do_sin(x, 0.0) }
+    if k < 0x400368fd { return do_cos(1.5707963267948966 - x.abs(), 6.123233995736766e-17).copysign(x) }
+    if k < 0x419921FB { return sincos_reduced(x, 0) }
+    x.sin()
+}
+
+pub fn cos_f64(x: f64) -> f64 {
+    let k = (x.to_bits() >> 32) & 0x7fff_ffff
+    if k < 0x3e400000 { return 1.0 }
+    if k < 0x3feb6000 { return do_cos(x, 0.0) }
+    if k < 0x400368fd {
+        let y = 1.5707963267948966 - x.abs()
+        let a = y + 6.123233995736766e-17
+        return do_sin(a, (y - a) + 6.123233995736766e-17)
+    }
+    if k < 0x419921FB { return sincos_reduced(x, 1) }
+    x.cos()
+}
+
+/// `scale * (1 + tmp)` when `scale`'s exponent left the normal range.
+@cold
+@overflow(wrap)
+priv fn exp_special(tmp: f64, sbits: u64, ki: u64) -> f64 {
+    if (ki & 0x8000_0000) == 0 {
+        let scale = bits(sbits - (1009u64 << 52))
+        return 5.486124068793689e+303 * fma(scale, tmp, scale)
+    }
+    let b = sbits + (1022u64 << 52)
+    let scale = bits(b)
+    // Not fused here: GCC only fuses a product whose uses share its block.
+    let st = scale * tmp
+    let y = scale + st
+    if y.abs() < 1.0 {
+        let one: f64 = if y < 0.0 { -1.0 } else { 1.0 }
+        let lo = scale - y + st
+        let hi = one + y
+        y = (hi + (one - hi + y + lo)) - one
+        if y == 0.0 { y = bits(b & 0x8000_0000_0000_0000) }
+    }
+    2.2250738585072014e-308 * y
+}
+
+/// `±exp(x + xtail)`. `x` is finite.
+@inline(always)
+@overflow(wrap)
+priv fn exp_core(x: f64, xtail: f64, sign_bias: u64) -> f64 {
+    let top = (x.to_bits() >> 52) & 0x7ff
+    let special = false
+    if top < 0x3c9 || top >= 0x408 {
+        if top < 0x3c9 { return if sign_bias != 0 { -(1.0 + x) } else { 1.0 + x } }
+        if top >= 0x409 {
+            let r: f64 = if x < 0.0 { 0.0 } else { std.f64.INFINITY }
+            return if sign_bias != 0 { -r } else { r }
+        }
+        special = true
+    }
+    let kd0 = fma(184.6649652337873, x, 6755399441055744.0)
+    let ki = kd0.to_bits()
+    let kd = kd0 - 6755399441055744.0
+    let r = fma(kd, -1.2864023111638346e-14, fma(kd, -0.005415212348111709, x)) + xtail
+    let idx = 2 * (ki & 127)
+    let tail = bits(EXP[idx])
+    let sbits = EXP[idx + 1] + ((ki + sign_bias) << 45)
+    let r2 = r * r
+    let lo = fma(r2, fma(r, 0.16666666666665886, 0.49999999999996786), tail + r)
+    let tmp = fma(r2 * r2, fma(r, 0.008333335853059549, 0.0416666808410674), lo)
+    if special { return exp_special(tmp, sbits, ki) }
+    let scale = bits(sbits)
+    fma(scale, tmp, scale)
+}
+
+pub fn exp_f64(x: f64) -> f64 {
+    if x.is_nan() { return x }
+    if x == std.f64.INFINITY { return x }
+    if x == -std.f64.INFINITY { return 0.0 }
+    exp_core(x, 0.0, 0)
+}
+
+@overflow(wrap)
+pub fn ln_f64(x: f64) -> f64 {
+    let ix = x.to_bits()
+    if ix - 0x3fee_0000_0000_0000 < 0x3_0900_0000_0000 {
+        if x == 1.0 { return 0.0 }
+        let r = x - 1.0
+        let r2 = r * r
+        let r3 = r * r2
+        let g3 = fma(r3, -0.08328363062289341, fma(r2, 0.09181994006195467, fma(r, -0.10000486757818193, 0.11110712032936046)))
+        let g2 = fma(r3, g3, fma(r2, -0.12499997863982555, fma(r, 0.14285715076560868, -0.16666666669929706)))
+        let g1 = fma(r3, g2, fma(r2, 0.19999999999320328, fma(r, -0.24999999999998432, 0.3333333333333352)))
+        let w = r * 134217728.0
+        let rhi = r + w - w
+        let rlo = r - rhi
+        let w2 = rhi * rhi * -0.5
+        let hi = r + w2
+        let lo = fma(-0.5 * rlo, rhi + r, r - hi + w2)
+        return fma(r3, g1, lo) + hi
+    }
+    if ix - 0x0010_0000_0000_0000 >= 0x7fe0_0000_0000_0000 {
+        if x == 0.0 { return -std.f64.INFINITY }
+        if x == std.f64.INFINITY { return x }
+        if x.is_nan() || x < 0.0 { return std.f64.NAN }
+        ix = (x * 4503599627370496.0).to_bits() - (52u64 << 52)
+    }
+    let tmp = ix - 0x3fe6_0000_0000_0000
+    let i = ((tmp >> 45) & 127) * 2
+    let kd = (tmp.to_i64() >> 52).to_f64()
+    let z = bits(ix - (tmp & (0xfffu64 << 52)))
+    let r = fma(z, LOG[i], -1.0)
+    let w = fma(kd, 0.6931471805598903, LOG[i + 1])
+    let hi = w + r
+    let lo = fma(kd, 5.497923018708371e-14, w - hi + r)
+    let r2 = r * r
+    let p = fma(r2, fma(r, -0.16667054827627667, 0.20000304511814496), fma(r, -0.2499999999622955, 0.33333333331825593))
+    fma(r * r2, p, fma(r2, -0.5000000000000001, lo)) + hi
+}
+
+priv fn pow_parity(iy: u64) -> u64 {
+    let e = (iy >> 52) & 0x7ff
+    if e < 0x3ff { return 0 }
+    if e > 0x3ff + 52 { return 2 }
+    let bit: u64 = 1u64 << (0x3ff + 52 - e)
+    if (iy & (bit - 1)) != 0 { return 0 }
+    if (iy & bit) != 0 { 1 } else { 2 }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn zeroinfnan64(i: u64) -> bool { 2 * i - 1 >= 0xffdf_ffff_ffff_ffff }
+
+priv const ONE_BITS: u64 = 0x3ff0_0000_0000_0000
+
+@overflow(wrap)
+pub fn powf_f64(x: f64, y: f64) -> f64 {
+    let ix = x.to_bits()
+    let iy = y.to_bits()
+    let topx = ix >> 52
+    let topy = (iy >> 52) & 0x7ff
+    let sign_bias: u64 = 0
+    if topx - 1 >= 0x7fe || topy - 0x3be >= 0x80 {
+        if zeroinfnan64(iy) {
+            if 2 * iy == 0 || ix == ONE_BITS { return 1.0 }
+            if x.is_nan() || y.is_nan() { return x + y }
+            if 2 * ix == 2 * ONE_BITS { return 1.0 }
+            if (2 * ix < 2 * ONE_BITS) == ((iy >> 63) == 0) { return 0.0 }
+            return y * y
+        }
+        if zeroinfnan64(ix) {
+            let x2 = x * x
+            if (ix >> 63) != 0 && pow_parity(iy) == 1 { x2 = -x2 }
+            return if (iy >> 63) != 0 { 1.0 / x2 } else { x2 }
+        }
+        if (ix >> 63) != 0 {
+            let parity = pow_parity(iy)
+            if parity == 0 { return std.f64.NAN }
+            if parity == 1 { sign_bias = 0x40000 }
+            ix &= 0x7fff_ffff_ffff_ffff
+            topx &= 0x7ff
+        }
+        if topy - 0x3be >= 0x80 {
+            if ix == ONE_BITS { return 1.0 }
+            if topy < 0x3be { return if ix > ONE_BITS { 1.0 + y } else { 1.0 - y } }
+            return if (ix > ONE_BITS) == ((iy >> 63) == 0) { std.f64.INFINITY } else { 0.0 }
+        }
+        if topx == 0 {
+            ix = ((x * 4503599627370496.0).to_bits() & 0x7fff_ffff_ffff_ffff) - (52u64 << 52)
+        }
+    }
+    let tmp = ix - 0x3fe6_9555_0000_0000
+    let i = ((tmp >> 45) & 127) * 3
+    let kd = (tmp.to_i64() >> 52).to_f64()
+    let z = bits(ix - (tmp & (0xfffu64 << 52)))
+    let r = fma(z, POW_LOG[i], -1.0)
+    let t1 = fma(kd, 0.6931471805598903, POW_LOG[i + 1])
+    let t2 = t1 + r
+    let lo1 = fma(kd, 5.497923018708371e-14, POW_LOG[i + 2])
+    let lo2 = t1 - t2 + r
+    let ar = -0.5 * r
+    let ar2 = r * ar
+    let ar3 = r * ar2
+    let hi0 = t2 + ar2
+    let lo3 = fma(ar, r, -ar2)
+    let lo4 = t2 - hi0 + ar2
+    let q1 = fma(r, 1.0000415263675542, -1.142909628459501)
+    let q2 = fma(ar2, q1, fma(r, -0.6666666663487739, 0.7999999995323976))
+    let p = fma(ar2, q2, fma(r, 0.5000000000000007, -0.6666666666666679))
+    let lo = fma(ar3, p, lo1 + lo2 + lo3 + lo4)
+    let hi = hi0 + lo
+    let tail = hi0 - hi + lo
+    let ehi = y * hi
+    exp_core(ehi, fma(y, tail, fma(y, hi, -ehi)), sign_bias)
+}
+
+// Rust's exact constants: the f32 forms are not the f64 ones rounded.
+pub fn to_radians_f32(x: f32) -> f32 { x * 0.017453292519943295 }
+pub fn to_degrees_f32(x: f32) -> f32 { x * 57.2957795130823208767981548141051703 }
+pub fn to_radians_f64(x: f64) -> f64 { x * (3.14159265358979323846264338327950288 / 180.0) }
+pub fn to_degrees_f64(x: f64) -> f64 { x * (180.0 / 3.14159265358979323846264338327950288) }
+
+pub fn log10_f64(x0: f64) -> f64 {
+    let x = x0
+    if x <= 0.0 || x.is_nan() || x == std.f64.INFINITY {
+        return if x == 0.0 { -std.f64.INFINITY } else if x < 0.0 { std.f64.NAN } else { x }
+    }
+    let k: i64 = -1023
+    if x.to_bits() < 0x0010_0000_0000_0000 {
+        k -= 54
+        x *= 18014398509481984.0
+    }
+    let hx = x.to_bits()
+    k += (hx >> 52).to_i64()
+    let i: i64 = if k < 0 { 1 } else { 0 }
+    let y = (k + i).to_f64()
+    let z = bits((hx & 0x000f_ffff_ffff_ffff) | ((0x3ff - i).to_u64() << 52))
+    fma(y, 3.01029995663611771306e-01, fma(y, 3.69423907715893078616e-13, 4.34294481903251816668e-01 * ln_f64(z)))
+}
+
+priv fn hypot_kernel(ax: f64, ay: f64) -> f64 {
+    let h = (ax * ax + ay * ay).sqrt()
+    let t1: f64 = 0.0
+    let t2: f64 = 0.0
+    if h <= 2.0 * ay {
+        let d = h - ay
+        t1 = ax * (2.0 * d - ax)
+        t2 = (d - 2.0 * (ax - ay)) * d
+    } else {
+        let d = h - ax
+        t1 = 2.0 * d * (ax - 2.0 * ay)
+        t2 = (4.0 * d - ay) * ay + d * d
+    }
+    h - (t1 + t2) / (2.0 * h)
+}
+
+pub fn hypot_f64(x: f64, y: f64) -> f64 {
+    if x.is_infinite() || y.is_infinite() { return std.f64.INFINITY }
+    if x.is_nan() || y.is_nan() { return std.f64.NAN }
+    let ax = x.abs().max(y.abs())
+    let ay = x.abs().min(y.abs())
+    let eps: f64 = 5.551115123125783e-17
+    if ax > 6.703903964971299e+153 {
+        if ay <= ax * eps { return ax + ay }
+        return hypot_kernel(ax * 2.409919865102884e-181, ay * 2.409919865102884e-181) / 2.409919865102884e-181
+    }
+    if ay < 6.717876107567089e-139 {
+        if ax >= ay / eps { return ax + ay }
+        return hypot_kernel(ax / 2.409919865102884e-181, ay / 2.409919865102884e-181) * 2.409919865102884e-181
+    }
+    if ay <= ax * eps { return ax + ay }
+    hypot_kernel(ax, ay)
+}
+
+// These still use `std`, which is within 1 ulp of glibc but not always equal to it.
+pub fn tan_f64(x: f64) -> f64 { x.tan() }
+pub fn atan_f64(x: f64) -> f64 { x.atan() }
+pub fn atan2_f64(y: f64, x: f64) -> f64 { y.atan2(x) }
+pub fn asin_f64(x: f64) -> f64 { x.asin() }
+pub fn acos_f64(x: f64) -> f64 { x.acos() }
+pub fn sinh_f64(x: f64) -> f64 { x.sinh() }
+pub fn cosh_f64(x: f64) -> f64 { x.cosh() }
+pub fn tanh_f64(x: f64) -> f64 { x.tanh() }
+
+// These equal Rust in `std` already; the names complete the `rt.NAME_f32` pattern.
+pub fn tan_f32(x: f32) -> f32 { x.tan() }
+pub fn asin_f32(x: f32) -> f32 { x.asin() }
+pub fn acos_f32(x: f32) -> f32 { x.acos() }
+pub fn atan2_f32(y: f32, x: f32) -> f32 { y.atan2(x) }
+pub fn hypot_f32(x: f32, y: f32) -> f32 { x.hypot(y) }
