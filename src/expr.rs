@@ -251,6 +251,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
             K::Box if !matches!(self.ty(t).as_str(), "str") && self.ty(t).starts_with("Vec<") => V { seq: 1, ..V::place(format!("{}[0]", v.post())) },
             K::Rc | K::Weak => { let _ = e; let a = self.cx.arena(t, self.env); V::place(format!("cx.{a}.at({})", v.s)).viewed() }
             K::Other if matches!(t.kind(), ty::Adt(a, _) if self.cx.ours(a.did())) => {
+                if let Some(n) = self.cx.deref_field(t) { return V { view: v.view, ..V::place(format!("{}.{n}", v.post())) }; }
                 let cx_arg = if self.cx.deref_impl(t).is_some_and(|dd| self.cx.needs_cx.borrow().contains(&dd)) { "mut cx" } else { "" };
                 V { place: true, ..V::atom(format!("{}.deref({cx_arg})", v.post())) }.viewed()
             }
@@ -278,6 +279,8 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
             ExprKind::Path(ref q) => self.path(q, e, typed),
             ExprKind::Field(b, n) => {
                 let v = self.ex(b, false);
+                // A call that answers `&mut T` answers `[T]`: name it to reach the item.
+                let v = if !v.place && matches!(crate::pat::strip(self, b).kind, ExprKind::MethodCall(..) | ExprKind::Call(..)) && matches!(self.ety(b).kind(), ty::Ref(_, u, m) if m.is_mut() && !matches!(u.kind(), ty::Slice(_) | ty::Str)) && !v.s.ends_with(']') { let n = self.t("slot"); self.emit(format!("let {n} = {}", v.at(1))); V { seq: 3, ..V::place(format!("{n}[0]")) } } else { v };
                 let bt = self.aty(b).peel_refs();
                 let n = if bt.is_adt() { field(n.as_str()) } else { n.to_string() };
                 if !v.parts.is_empty() { return v.parts[n.trim_start_matches('f').parse::<usize>().unwrap_or(0)].clone(); }

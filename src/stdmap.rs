@@ -113,12 +113,23 @@ pub fn call<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>, d: DefId, k: &str, recv: Opt
         let r = c.r();
         let x = crate::pat::strip(f, r);
         let v = f.ex(x, typed);
+        // `Option<Rc<T>>` to `Option<&T>`.
+        if k == "Option::as_deref" { if let Some(u) = payload(f.ety(x), 0).filter(|u| f.k(u.peel_refs()) == K::Rc) {
+            let a = f.cx.arena(u.peel_refs(), f.env);
+            return V::bin(format!("match {} {{\n.Some(x) => .Some(cx.{a}.at(x))\n.None => .None\n}}", v.s), 0).viewed();
+        } }
         // `Option<T>` in place to `Option<&T>`.
         if k == "Option::as_deref" && payload(t, 0).is_some_and(|u| matches!(u.kind(), ty::Ref(_, u, _) if matches!(u.kind(), ty::Slice(_)))) && payload(f.ety(x), 0).is_some_and(|u| f.k(u) == K::Vec) { return V::atom(format!("rs.opt_items({})", v.s)); }
         if matches!(k.as_str(), "Option::as_ref" | "Option::as_deref") && payload(t, 0).is_some_and(|u| f.ty(u).starts_with("view ")) && payload(f.ety(x), 0).is_some_and(|u| !u.is_ref()) { return if v.s.contains(['[', '(']) { V::atom(format!("rs.opt_view({})", v.s)) } else { V::bin(format!("match {} {{\n.Some(x) => .Some(x)\n.None => .None\n}}", v.s), 0) }; }
         if matches!(k.as_str(), "AsRef::as_ref" | "Rc::as_ref" | "Arc::as_ref" | "Deref::deref") && matches!(f.k(f.ety(x)), K::Rc) { let a = f.cx.arena(f.ety(x).peel_refs(), f.env); return V::place(format!("cx.{a}.at({})", v.s)).viewed(); }
         if matches!(k.as_str(), "Path::to_str" | "str::to_str") { return V { view: true, ..V::atom(format!("Option<view str>.Some({})", v.s)) }; }
         return v;
+    }
+    if matches!(k.as_str(), "Duration::from_secs" | "Duration::from_millis" | "Duration::from_micros") {
+        if let ExprKind::Lit(l) = Fx::unblock(&args[0]).kind { if let rustc_ast::LitKind::Int(n, _) = l.node {
+            let by = match k.as_str() { "Duration::from_secs" => 1_000_000_000, "Duration::from_millis" => 1_000_000, _ => 1000 };
+            if let Some(n) = i64::try_from(n.get()).ok().and_then(|n| n.checked_mul(by)) { return V::atom(format!("{n}i64")); }
+        } }
     }
     let row = TABLE.iter().find(|r| r.0 == k).or_else(|| { let m = k.split_once("::").map(|x| x.1).unwrap_or(""); let base = match f.k(recv.map(|r| f.ety(r)).unwrap_or(t)) { K::Str => "str", K::Vec if k.starts_with("slice") => "Vec", _ => return None }; TABLE.iter().find(|r| r.0 == format!("{base}::{m}")) });
     if let Some(&(_, tpl, fl)) = row {
@@ -321,7 +332,7 @@ fn special<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, c: &Call<'tcx>, k: &str, unused: bool
             if k == "str::into_owned" && !v.place && !v.view { return Some(v); }
             return Some(clone_v(f, v, t));
         }
-        "Clone::clone_from" => { let l = f.lhs(c.r()); let x = crate::pat::strip(f, &args[0]); let v = f.ex(x, true); let v = clone_v(f, v, f.ety(x)); return Some(V::bin(format!("{l} = {}", v.s), 0)); }
+        "Clone::clone_from" => { let l = f.lhs(c.r()); let x = crate::pat::strip(f, &args[0]); let v = f.ex(x, true); let v = if v.place || v.view { clone_v(f, v, f.ety(x)) } else { v }; return Some(V::bin(format!("{l} = {}", v.s), 0)); }
         "ToString::to_string" => {
             let x = crate::pat::strip(f, c.r());
             let xt = f.ety(x).peel_refs();
@@ -463,6 +474,7 @@ fn special<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, c: &Call<'tcx>, k: &str, unused: bool
         "slice::first" | "slice::last" | "slice::get" | "VecDeque::front" | "VecDeque::back" | "VecDeque::get" => {
             let v = bare(f, c.r());
             if m == "get" { if let Some((a, b)) = f.range(&args[0]) { let n = if v.place { v.s.clone() } else { let n = f.t("s"); f.emit(format!("let {n} = {}", v.s)); n }; let a = if a.is_empty() { "0".into() } else { a }; let b = if b.is_empty() { format!("{n}.len()") } else { b }; return Some(V::atom(format!("rs.sub({n}, {a}, {b})"))); } }
+            let v = if m != "get" && h != "VecDeque" && f.ty(f.ety(crate::pat::strip(f, c.r()))).starts_with("view Vec<") { V::atom(format!("{}.view_of()", v.post())) } else { v };
             let cp = payload(t, 0).is_some_and(|p| f.copy(p.peel_refs()));
             if h == "VecDeque" { let i = if m == "get" { f.op(&args[0], true).s } else { String::new() }; let s = format!("{}.{m}({i})", v.post()); return Some(if cp { V::atom(format!("rs.copied({s})")) } else { V::atom(s).viewed() }); }
             let i = if m == "get" { format!(", {}", f.op(&args[0], true).s) } else { String::new() };
@@ -838,7 +850,7 @@ pub fn convert<'tcx>(f: &mut Fx<'_, 'tcx>, s: &str, from: Ty<'tcx>, to: Ty<'tcx>
         let b = V::bin(s, if s.contains(' ') { 0 } else { 100 });
         if f.k(from) == K::Str { return format!("rs.any({})", crate::call::own_str(&b)); }
         if let ty::Adt(a, _) = from.kind() { if f.cx.ours(a.did()) { return format!("rs.any({}.to_text())", s.trim_start_matches("move ")); } }
-        if f.k(from) == K::IoError { return format!("rs.any(rs.io_text({s}))"); }
+        if f.k(from) == K::IoError { return format!("rs.any(rs.io_text({}))", s.trim_start_matches("move ")); }
         let r = f.cx.gap(format!("text of a {from}"), e.span);
         return format!("rs.any({})", crate::lit::str_lit(&r));
     }
@@ -846,7 +858,7 @@ pub fn convert<'tcx>(f: &mut Fx<'_, 'tcx>, s: &str, from: Ty<'tcx>, to: Ty<'tcx>
         if from.is_char() { return format!("rs.char_text({s})"); }
         if matches!(f.k(from), K::Str) || f.ty(from) == "str" { if !from.is_ref() || s.starts_with('"') { return s.to_string(); } return crate::call::own(&V::bin(s, if s.contains(' ') { 0 } else { 100 })); }
         if let ty::Adt(a, _) = from.kind() { if f.cx.ours(a.did()) { return format!("{}.to_text()", s.trim_start_matches("move ")); } }
-        if f.k(from) == K::IoError { return format!("rs.io_text({s})"); }
+        if f.k(from) == K::IoError { return format!("rs.io_text({})", s.trim_start_matches("move ")); }
     }
     if (from.is_integral() || from.is_bool() || from.is_char() || from.is_floating_point()) && (to.is_numeric() || to.is_char()) { return crate::expr::cast(&V::bin(s, if s.contains(' ') { 0 } else { 100 }), from, to).s; }
     if f.k(to) == K::Opt && !to.is_ref() { return format!(".Some({s})"); }
