@@ -45,6 +45,21 @@ fn io_call(k: &str) -> bool {
 }
 
 /// Who needs `cx` and who does I/O, closed over the call graph.
+/// A borrow answered out of an arena: the checker follows a field of the value only from a name.
+fn name_reads(b: &str) -> String {
+    let word = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || "_.".contains(c));
+    let last = b.lines().count().saturating_sub(1);
+    b.lines().enumerate().map(|(i, l)| {
+        let ind = &l[..l.len() - l.trim_start().len()];
+        let (arm, x) = match l.trim_start().split_once(" => ") { Some((a, x)) if a.starts_with('.') => (Some(a), x), None if i == last => (None, l.trim_start()), _ => return l.to_string() };
+        let (some, y) = match x.strip_prefix(".Some(").and_then(|y| y.strip_suffix(')')) { Some(y) => (true, y), None => (false, x) };
+        let Some((at, rest)) = y.strip_prefix("cx.rc_").and_then(|y| y.split_once(").")) else { return l.to_string() };
+        if !at.split_once(".at(").is_some_and(|(a, h)| word(a) && word(h)) || !word(rest) { return l.to_string(); }
+        let r = if some { format!(".Some(held.{rest})") } else { format!("held.{rest}") };
+        match arm { Some(a) => format!("{ind}{a} => {{\n{ind}let held = cx.rc_{at})\n{ind}{r}\n{ind}}}"), None => format!("{ind}let held = cx.rc_{at})\n{ind}{r}") }
+    }).collect::<Vec<_>>().join("\n")
+}
+
 pub fn needs(cx: &Cx<'_>, known_cx: &HashSet<String>, known_io: &HashSet<String>) {
     let tcx = cx.tcx;
     let mut calls: HashMap<DefId, HashSet<DefId>> = HashMap::new();
@@ -91,6 +106,9 @@ pub fn needs(cx: &Cx<'_>, known_cx: &HashSet<String>, known_io: &HashSet<String>
                         if matches!(k.as_str(), "Rc::new" | "Arc::new" | "Rc::new_cyclic" | "Weak::upgrade" | "Rc::strong_count" | "Arc::strong_count" | "Rc::try_unwrap" | "Rc::get_mut" | "Arc::get_mut" | "Rc::make_mut" | "Arc::make_mut" | "Arc::new_cyclic") {
                             let t = self.tr.expr_ty(e);
                             if self.cx.kind(t) != K::Str && self.cx.kind(t) != K::Vec { self.c = true; }
+                        } else if k == "Option::as_deref" {
+                            let recv = match e.kind { ExprKind::MethodCall(_, r, ..) => Some(r), _ => args.first() };
+                            if recv.and_then(|r| self.tr.expr_ty_opt(r)).is_some_and(|t| matches!(t.peel_refs().kind(), ty::Adt(_, a) if a.types().next().is_some_and(|u| matches!(self.cx.kind(u.peel_refs()), K::Rc)))) { self.c = true; }
                         } else if matches!(k.as_str(), "AsRef::as_ref" | "Rc::as_ref" | "Arc::as_ref" | "Deref::deref") {
                             let recv = match e.kind { ExprKind::MethodCall(_, r, ..) => Some(r), _ => args.first() };
                             if recv.and_then(|r| self.tr.expr_ty_opt(r)).is_some_and(|rt| matches!(self.cx.kind(rt.peel_refs()), K::Rc | K::Weak)) {
@@ -101,7 +119,7 @@ pub fn needs(cx: &Cx<'_>, known_cx: &HashSet<String>, known_io: &HashSet<String>
                 },
                 _ => {}
             }
-            if let ExprKind::Path(ref q) = e.kind { if let Res::Def(_, d) = self.tr.qpath_res(q, e.hir_id) { self.hit(d); if !self.cx.ours(d) && matches!(self.cx.tcx.def_kind(d), DefKind::AssocFn) && matches!(self.cx.short(d).as_str(), "Rc::new" | "Arc::new" | "Weak::upgrade") { self.c = true; } } }
+            if let ExprKind::Path(ref q) = e.kind { if let Res::Def(_, d) = self.tr.qpath_res(q, e.hir_id) { self.hit(d); if !self.cx.ours(d) && matches!(self.cx.tcx.def_kind(d), DefKind::AssocFn) && matches!(self.cx.short(d).as_str(), "Rc::new" | "Arc::new" | "Weak::upgrade") { self.c = true; } if !self.cx.ours(d) && matches!(self.cx.short(d).as_str(), "AsRef::as_ref" | "Deref::deref") && self.tr.node_args(e.hir_id).types().next().is_some_and(|t| matches!(self.cx.kind(t), K::Rc)) { self.c = true; } } }
             hir::intravisit::walk_expr(self, e);
         }
     }
@@ -177,13 +195,15 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
             }
         }
         // Empty values the code (or a later crate) leaves behind, until no new type turns up.
-        let mut done = HashSet::new();
+        let (mut done, mut named) = (HashSet::new(), HashSet::new());
         loop {
             let want: Vec<LocalDefId> = ids.iter().copied().filter(|i| matches!(tcx.def_kind(*i), DefKind::Struct | DefKind::Enum) && !done.contains(i)).filter(|i| { let (ns, n) = self.cx.name(i.to_def_id()); self.cx.holes.borrow().contains(&format!("{ns}.{n}")) }).collect();
             if want.is_empty() { break; }
             for i in want {
                 done.insert(i);
                 let (ns, n) = self.cx.name(i.to_def_id());
+                // Two types written inside functions can share a name.
+                if !named.insert(format!("{ns}.{n}")) { continue; }
                 *self.cx.cur_ns.borrow_mut() = ns.clone();
                 if n.contains("InternalBitFlags") || self.cx.adopted.get(&ns).is_some_and(|m| m.contains_key(&format!("{n}.hole"))) { continue; }
                 let s = self.cx.hole_fn(i.to_def_id()).unwrap_or_else(|| { self.set_fn(i.to_def_id()); let r = self.cx.gap("type without an empty value", tcx.def_span(i)); format!("fn {n}.hole() -> {n} {{ rt.todo({}) }}", crate::lit::str_lit(&r)) });
@@ -461,6 +481,7 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
             Err(_) => { self.cx.gaps.borrow_mut().truncate(gaps); let r = self.cx.gap("translator panic", tcx.def_span(d)); format!("rt.todo({})", crate::lit::str_lit(&r)) }
         };
         if b.is_empty() { return format!("{h} {{}}"); }
+        let b = if h.contains("-> view ") || h.contains("-> Option<view ") { name_reads(&b) } else { b };
         if !b.contains('\n') && !b.starts_with("let ") && h.len() + b.len() < 110 { format!("{h} {{ {b} }}") } else { format!("{h} {{\n{b}\n}}") }
     }
 
@@ -585,6 +606,7 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
             return format!("{h} {{ rt.todo({}) }}", crate::lit::str_lit(&r));
         }
         if b.is_empty() { return format!("{h} {{}}"); }
+        let b = if h.contains("-> view ") || h.contains("-> Option<view ") { name_reads(&b) } else { b };
         if !b.contains('\n') && !b.starts_with("let ") && h.len() + b.len() < 110 { format!("{h} {{ {b} }}") } else { format!("{h} {{\n{b}\n}}") }
     }
 

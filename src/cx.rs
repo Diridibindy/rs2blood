@@ -469,6 +469,24 @@ impl<'tcx> Cx<'tcx> {
         self.tcx.associated_items(imp).in_definition_order().find(|it| it.name().as_str() == "deref").map(|it| it.def_id)
     }
 
+    /// The field a `Deref` impl of ours only names, kept in `facts` for other crates.
+    pub fn deref_field(&self, t: Ty<'tcx>) -> Option<String> {
+        let d = self.deref_impl(t)?;
+        let (ns, n) = self.raw_name(d);
+        let key = format!("{ns}.{n}#deref");
+        if let Some(f) = self.facts.borrow().get(&key) { return match f { crate::facts::Fact::Place { tpl, .. } => Some(tpl.clone()), _ => None }; }
+        let body = self.tcx.hir_maybe_body_owned_by(d.as_local()?)?;
+        let hir::ExprKind::AddrOf(_, _, mut x) = crate::fx::Fx::unblock(body.value).kind else { return None };
+        let mut names = vec![];
+        while let hir::ExprKind::Field(b, n) = x.kind { names.push(crate::cx::field(n.as_str())); x = b; }
+        let hir::ExprKind::Path(hir::QPath::Resolved(None, p)) = x.kind else { return None };
+        if names.is_empty() || p.segments.last()?.ident.as_str() != "self" { return None; }
+        names.reverse();
+        let f = names.join(".");
+        self.facts.borrow_mut().insert(key, crate::facts::Fact::Place { tpl: f.clone(), pre: vec![] });
+        Some(f)
+    }
+
     /// Return type of `d` normalized in its own typing environment (matching its Blood signature).
     pub fn fn_out(&self, d: DefId) -> Ty<'tcx> {
         self.norm(self.sig(d).output(), ty::TypingEnv::non_body_analysis(self.tcx, d))
@@ -507,7 +525,7 @@ pub fn scan_rt(dir: &std::path::Path, out: &mut HashSet<String>) {
         for l in std::fs::read_to_string(&p).unwrap_or_default().lines() {
             if let Some(n) = l.strip_prefix("namespace ") { ns = n.trim().trim_start_matches("rt").trim_start_matches('.').to_string(); }
             if let Some(r) = l.strip_prefix("pub struct ").or_else(|| l.strip_prefix("pub enum ")) { let n: String = r.trim_start_matches("rt.").chars().take_while(|c| c.is_alphanumeric()).collect(); out.insert(format!("type {n}")); }
-            if let Some(r) = l.strip_prefix("pub fn ") {
+            if let Some(r) = l.trim_start_matches("@inline ").strip_prefix("pub fn ") {
                 let n: String = r.chars().take_while(|c| c.is_alphanumeric() || "._".contains(*c)).collect();
                 let n = n.trim_start_matches("rt.").to_string();
                 out.insert(if ns.is_empty() { n } else { format!("{ns}.{n}") });
