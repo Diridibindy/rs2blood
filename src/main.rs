@@ -184,8 +184,12 @@ fn merge(gen_: &Path, to: &Path, crates: Option<&[String]>) {
     }
     gl.sort();
     gl.dedup();
-    let f: Vec<String> = gl.iter().map(|n| format!("    {}: {n}.Globals,", cx::cap_ident(&n.replace('.', "_")))).chain(ar.iter().map(|(a, t)| format!("    {a}: rt.Arena<{t}>,"))).collect();
-    let i: Vec<String> = gl.iter().map(|n| format!("        {}: {n}.Globals.new(),", cx::cap_ident(&n.replace('.', "_")))).chain(ar.keys().map(|a| format!("        {a}: rt.Arena.new(),"))).collect();
+    // Fields a module written by hand asks for: a line `//cx <field> <type>`; the type has `new()`.
+    let mut own: BTreeMap<String, String> = BTreeMap::new();
+    gl.retain(|n| match n.strip_prefix("//cx ").and_then(|l| l.split_once(' ')) { Some((f, t)) => { own.insert(f.into(), t.trim().into()); false } None => true });
+    ar.retain(|a, _| !own.contains_key(a));
+    let f: Vec<String> = gl.iter().map(|n| format!("    {}: {n}.Globals,", cx::cap_ident(&n.replace('.', "_")))).chain(ar.iter().map(|(a, t)| format!("    {a}: rt.Arena<{t}>,"))).chain(own.iter().map(|(f, t)| format!("    {f}: {t},"))).collect();
+    let i: Vec<String> = gl.iter().map(|n| format!("        {}: {n}.Globals.new(),", cx::cap_ident(&n.replace('.', "_")))).chain(ar.keys().map(|a| format!("        {a}: rt.Arena.new(),"))).chain(own.iter().map(|(f, t)| format!("        {f}: {}.new(),", t.split('<').next().unwrap()))).collect();
     let rs_dir = to.join("_rs");
     std::fs::create_dir_all(&rs_dir).unwrap();
     let fields = if f.is_empty() { String::new() } else { format!("\n{}\n", f.join("\n")) };
@@ -198,6 +202,7 @@ fn globals(dir: &Path, out: &mut Vec<String>) {
         let p = e.path();
         if p.is_dir() { globals(&p, out); continue; }
         let s = std::fs::read_to_string(&p).unwrap_or_default();
+        out.extend(s.lines().filter(|l| l.starts_with("//cx ")).map(String::from));
         if s.contains("\nstruct Globals") || s.contains("\npub struct Globals") { if let Some(n) = s.lines().find_map(|l| l.strip_prefix("namespace ")) { out.push(n.trim().into()); } }
     }
 }
