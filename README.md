@@ -92,4 +92,9 @@ This is an actively developed transpiler — please expect sharp edges on arbitr
 
 ## License
 
-Licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** — see [LICENSE](LICENSE). Attribution is required, and any modified or derived work (including versions made available over a network) must be distributed under the same license with source available.
+[MIT](LICENSE): do what you like with it, as long as you keep the copyright notice.
+
+Two runtime files are not covered by it, because they are based on glibc:
+`runtime/rt/src/math.blood` and `runtime/rt/src/libm_tables.blood` are LGPL-2.1-or-later
+([text](LICENSES/LGPL-2.1.txt)). `runtime/rt/src/glam.blood` follows the [glam](https://github.com/bitshifter/glam-rs)
+library, whose MIT notice is in [LICENSES/MIT-glam.txt](LICENSES/MIT-glam.txt).
