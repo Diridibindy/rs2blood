@@ -86,7 +86,8 @@ fn seq<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, r: E<'tcx>) -> String { crate::slot::base
 fn over<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, s: &str, et: Ty<'tcx>, how: How, rev: bool, k: Sink<'_, 'a, 'tcx>) {
     let label = f.next_label.take();
     let hint = f.hint.take();
-    if !rev && how != How::Mut && f.copy(et) {
+    let is_view = f.locals.values().any(|l| l.v.s == s && l.v.view) || s.starts_with("cx.rc_") || s.ends_with(')');
+    if !rev && how != How::Mut && f.copy(et) && !is_view {
         let x = hint.unwrap_or_else(|| f.t("x"));
         f.in_loop(label, format!("for {x} in {s}"), |f| k(f, V::place(x.clone())));
         return;
@@ -303,6 +304,7 @@ pub fn each<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, e: E<'tcx>, rev: bool, k: Sink<'_, '
             else { let i = f.t("i"); let h = format!("{c}h"); f.in_loop(l, format!("for ({i}, {c}) in {}.char_indices()", v.post()), |f| { f.emit(format!("let {h}: u32 = {c}")); k(f, V { parts: vec![V::place(i.clone()), V::place(h)], ..V::default() }) }); }
         }
         "str::bytes" => { let x = crate::pat::strip(f, r); let v = f.ex(x, true); let n = f.t("bs"); f.emit(format!("let {n}: [u8] = {}", v.s)); over(f, &n, f.cx.tcx.types.u8, How::Ref, rev, k) }
+        "str::encode_utf16" => { let x = crate::pat::strip(f, r); let v = f.ex(x, true); let n = f.t("u16s"); f.emit(format!("let {n} = rs.utf16({})", v.s)); owned(f, &n, rev, f.cx.tcx.types.u16, k) }
         "str::lines" | "str::split_whitespace" | "str::split_ascii_whitespace" => { let x = crate::pat::strip(f, r); let v = f.ex(x, true); let n = f.t("ps"); f.emit(format!("let {n} = rs.{}({})", if m.ends_with("lines") { "lines_views" } else { "split_whitespace_views" }, v.s)); views(f, &n, rev, k) }
         "str::split" | "str::splitn" | "str::rsplitn" | "str::rsplit" | "str::split_terminator" | "str::split_inclusive" | "str::matches" | "str::match_indices" => {
             let x = crate::pat::strip(f, r);

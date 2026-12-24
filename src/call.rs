@@ -281,6 +281,11 @@ pub fn arg<'tcx>(f: &mut Fx<'_, 'tcx>, a: E<'tcx>, want: Option<Ty<'tcx>>, owner
             if f.ety(x).ref_mutability().is_some_and(|m| m.is_mut()) && !matches!(u.kind(), ty::Slice(_)) { return format!("mut {n}[0]"); }
             format!("mut {n}")
         }
+        ty::Ref(_, u, m) if !m.is_mut() && matches!(u.kind(), ty::Slice(_)) => {
+            let x = crate::pat::strip(f, a);
+            let v = f.ex(x, !generic);
+            if v.view && f.k(f.aty(x)) == K::Vec { format!("{}.view_of()", v.post()) } else { v.s }
+        }
         ty::Ref(..) => { let x = crate::pat::strip(f, a); f.ex(x, !generic).s }
         _ => {
             if let Some(o) = owner {

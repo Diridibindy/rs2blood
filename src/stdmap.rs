@@ -13,7 +13,7 @@ const TABLE: &[(&str, &str, &str)] = &[
     ("str::to_lowercase", "$0.lower()", ""), ("str::to_uppercase", "$0.upper()", ""), ("str::to_ascii_lowercase", "rs.ascii_lower($0)", ""), ("str::to_ascii_uppercase", "rs.ascii_upper($0)", ""),
     ("str::eq_ignore_ascii_case", "$0.eq_ignore_ascii_case($1)", ""), ("str::as_bytes", "rs.bytes($0)", "v"), ("str::is_char_boundary", "$0.is_char_boundary($1)", ""), ("str::repeat", "$0.repeat($1)", ""), ("str::is_ascii", "$0.is_ascii()", ""),
     ("str::push_str", "$0.push($1)", ""), ("str::push", "$0.push_scalar($1)", ""), ("str::clear", "$0.clear()", ""), ("str::truncate", "rs.truncate(mut $0, $1)", ""), ("str::pop", "rs.pop_char(mut $0)", ""), ("str::insert_str", "rs.insert_str(mut $0, $1, $2)", ""), ("str::insert", "rs.insert_str(mut $0, $1, rs.char_text($2))", ""), ("str::remove", "rs.remove_char(mut $0, $1)", ""), ("str::reserve", "$0.reserve($1)", ""), ("str::capacity", "$0.len()", ""),
-    ("str::with_capacity", "std.text.with_capacity($1)", ""), ("str::encode_utf16", "rs.utf16($0)", ""), ("str::split_at", "rs.split_at($0, $1)", ""), ("str::from_utf8", "rs.from_utf8($1)", ""), ("str::from_utf8_lossy", "std.text.from_utf8_lossy($1)", ""), ("str::into_bytes", "$0.as_bytes().to_vec()", ""), ("str::from_utf8_slice", "rs.from_utf8_slice($1)", ""), ("str::make_ascii_lowercase", "$0 = rs.ascii_lower($0)", ""), ("str::make_ascii_uppercase", "$0 = rs.ascii_upper($0)", ""),
+    ("str::with_capacity", "std.text.with_capacity($1)", ""), ("str::encode_utf16", "rs.Iter.of(rs.utf16($0))", ""), ("str::split_at", "rs.split_at($0, $1)", ""), ("str::from_utf8", "rs.from_utf8($1)", ""), ("str::from_utf8_lossy", "std.text.from_utf8_lossy($1)", ""), ("str::into_bytes", "$0.as_bytes().to_vec()", ""), ("str::from_utf8_slice", "rs.from_utf8_slice($1)", ""), ("str::make_ascii_lowercase", "$0 = rs.ascii_lower($0)", ""), ("str::make_ascii_uppercase", "$0 = rs.ascii_upper($0)", ""),
     ("Path::join", "rs.path_join($0, $1)", ""), ("Path::parent", "rs.path_parent($0)", "v"), ("Path::file_name", "rs.path_file_name($0)", "v"), ("Path::file_stem", "rs.path_file_stem($0)", "v"), ("Path::extension", "rs.path_extension($0)", "v"), ("Path::with_extension", "rs.path_with_extension($0, $1)", ""), ("Path::with_file_name", "rs.path_with_file_name($0, $1)", ""), ("Path::push", "rs.path_push(mut $0, $1)", ""), ("Path::pop", "rs.path_pop(mut $0)", ""), ("Path::is_absolute", "rs.path_is_absolute($0)", ""), ("Path::components", "rs.Iter.of(rs.path_components($0))", ""), ("Path::strip_prefix", "rs.path_strip_prefix($0, $1)", "v"), ("Path::starts_with", "rs.path_starts_with($0, $1)", ""), ("Path::ends_with", "rs.path_ends_with($0, $1)", ""),
     ("Path::exists", "rs.path_exists($0)", "i"), ("Path::is_file", "rs.path_is_file($0)", "i"), ("Path::is_dir", "rs.path_is_dir($0)", "i"), ("Path::canonicalize", "rs.path_canonicalize($0)", "i"),
     ("fs::read_to_string", "rs.fs_read_to_string($1)", "i"), ("fs::read", "rs.fs_read($1)", "i"), ("fs::write", "rs.fs_write($1, $2)", "i"), ("fs::create_dir_all", "rs.fs_create_dir_all($1)", "i"), ("fs::create_dir", "rs.fs_create_dir($1)", "i"), ("fs::remove_file", "rs.fs_remove_file($1)", "i"), ("fs::remove_dir_all", "rs.fs_remove_dir_all($1)", "i"), ("fs::copy", "rs.fs_copy($1, $2)", "i"), ("fs::rename", "rs.fs_rename($1, $2)", "i"), ("env::temp_dir", "rs.temp_dir()", "i"), ("env::current_dir", "rs.current_dir()", "i"), ("env::var", "rs.env_var($1)", "i"), ("env::var_os", "rs.env_var($1).ok()", "i"), ("process::id", "rs.process_id()", "i"),
@@ -118,9 +118,13 @@ pub fn call<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>, d: DefId, k: &str, recv: Opt
             let a = f.cx.arena(u.peel_refs(), f.env);
             return V::bin(format!("match {} {{\n.Some(x) => .Some(cx.{a}.at(x))\n.None => .None\n}}", v.s), 0).viewed();
         } }
+        // `Option<Box<T>>` to `Option<&T>`.
+        if k == "Option::as_deref" { if let Some(u) = payload(f.ety(x), 0).filter(|u| f.k(u.peel_refs()) == K::Box && f.ty(u.peel_refs()).starts_with("Vec<")) {
+            return V::atom(format!("rs.opt_box({})", v.s)).viewed();
+        } }
         // `Option<T>` in place to `Option<&T>`.
         if k == "Option::as_deref" && payload(t, 0).is_some_and(|u| matches!(u.kind(), ty::Ref(_, u, _) if matches!(u.kind(), ty::Slice(_)))) && payload(f.ety(x), 0).is_some_and(|u| f.k(u) == K::Vec) { return V::atom(format!("rs.opt_items({})", v.s)); }
-        if matches!(k.as_str(), "Option::as_ref" | "Option::as_deref") && payload(t, 0).is_some_and(|u| f.ty(u).starts_with("view ")) && payload(f.ety(x), 0).is_some_and(|u| !u.is_ref()) { return if v.s.contains(['[', '(']) { V::atom(format!("rs.opt_view({})", v.s)) } else { V::bin(format!("match {} {{\n.Some(x) => .Some(x)\n.None => .None\n}}", v.s), 0) }; }
+        if matches!(k.as_str(), "Option::as_ref" | "Option::as_deref") && payload(t, 0).is_some_and(|u| f.ty(u).starts_with("view ")) && payload(f.ety(x), 0).is_some_and(|u| !u.is_ref()) { return if v.s.contains(['[', '(']) || v.view { V::atom(format!("rs.opt_view({})", v.s)) } else { V::bin(format!("match {} {{\n.Some(x) => .Some(x)\n.None => .None\n}}", v.s), 0) }; }
         if matches!(k.as_str(), "AsRef::as_ref" | "Rc::as_ref" | "Arc::as_ref" | "Deref::deref") && matches!(f.k(f.ety(x)), K::Rc) { let a = f.cx.arena(f.ety(x).peel_refs(), f.env); return V::place(format!("cx.{a}.at({})", v.s)).viewed(); }
         if matches!(k.as_str(), "Path::to_str" | "str::to_str") { return V { view: true, ..V::atom(format!("Option<view str>.Some({})", v.s)) }; }
         return v;
@@ -241,7 +245,10 @@ fn opt<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, r: E<'tcx>, name: Option<E<'tcx>>, some: 
     // So has what a kept iterator over text answers.
     let own = v.s.ends_with(".next()") || !std::ptr::eq(crate::pat::strip(f, r), Fx::unblock(r)) && payload(f.ety(crate::pat::strip(f, r)), 0).is_some_and(|t| !t.is_ref());
     let (a, b) = if own && b.s.starts_with('"') { (a, b) } else { level(a, b) };
-    V { view: a.view, ..V::bin(format!("match {} {{\n.Some({n}) => {}\n.None => {}\n}}", v.s, a.at(0), b.at(0)), 0) }
+    let rx = crate::pat::strip(f, r);
+    let use_asr = !std::ptr::eq(rx, Fx::unblock(r)) && (a.view || view && !a.s.contains("rs.own(") && !a.s.contains(".clone()") && a.s.contains(".Some(")) && f.k(f.ety(rx)) == K::Opt && payload(f.ety(rx), 0).is_some_and(|u| !u.is_ref()) && !v.s.starts_with("move ");
+    let scr = if use_asr { format!("rs.asr({})", v.s) } else { v.s };
+    V { view: a.view, ..V::bin(format!("match {scr} {{\n.Some({n}) => {}\n.None => {}\n}}", a.at(0), b.at(0)), 0) }
 }
 
 pub fn uses(s: &str, n: &str) -> bool {

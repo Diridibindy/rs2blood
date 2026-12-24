@@ -306,7 +306,14 @@ pub fn strip<'tcx>(f: &Fx<'_, 'tcx>, e: E<'tcx>) -> E<'tcx> {
         ExprKind::Unary(hir::UnOp::Deref, x) if f.k(f.ety(x)) != K::Rc => strip(f, x),
         ExprKind::MethodCall(_, r, [], _) => {
             let Some(d) = f.tr.type_dependent_def_id(e.hir_id) else { return e };
-            match f.cx.short(d).as_str() { "Option::as_ref" | "Option::as_mut" | "Option::as_deref" | "Option::as_deref_mut" | "Result::as_ref" | "Result::as_mut" => strip(f, r), _ => e }
+            match f.cx.short(d).as_str() {
+                "Option::as_deref" => {
+                    let is_box = matches!(f.ety(r).peel_refs().kind(), ty::Adt(_, a) if a.types().next().is_some_and(|u| f.k(u.peel_refs()) == K::Box && f.ty(u.peel_refs()).starts_with("Vec<")));
+                    if is_box { e } else { strip(f, r) }
+                }
+                "Option::as_ref" | "Option::as_mut" | "Option::as_deref_mut" | "Result::as_ref" | "Result::as_mut" => strip(f, r),
+                _ => e,
+            }
         }
         _ => e,
     }
@@ -328,9 +335,14 @@ pub fn mutating<'tcx>(f: &Fx<'_, 'tcx>, p: P<'tcx>) -> bool {
     b.iter().any(|(id, p)| byref(f, p) && f.tr.node_type(*id).ref_mutability().is_some_and(|m| m.is_mut()) && f.mutated.contains(id))
 }
 
+fn is_opt_mut_ref<'tcx>(f: &Fx<'_, 'tcx>, x: E<'tcx>) -> bool {
+    matches!(f.ety(x).peel_refs().kind(), ty::Adt(_, a) if f.k(f.ety(x)) == K::Opt && a.types().next().is_some_and(|u| u.ref_mutability().is_some_and(|m| m.is_mut())))
+}
+
 /// Whether testing this `let` condition takes a value out of its place first.
 pub fn lends<'tcx>(f: &Fx<'_, 'tcx>, c: E<'tcx>) -> bool {
     let ExprKind::Let(l) = c.kind else { return false };
+    if is_opt_mut_ref(f, strip(f, l.init)) { return false; }
     if crate::slot::slot_probe(f, l.init) { return !crate::slot::is_tried(f, l.init); }
     mutating(f, l.pat) || as_mut(f, l.init, l.pat)
 }
@@ -354,7 +366,7 @@ pub fn is_text<'tcx>(f: &mut Fx<'_, 'tcx>, init: E<'tcx>, p: P<'tcx>) -> String 
         }
     }
     let x = strip(f, init);
-    if mutating(f, p) || as_mut(f, init, p) {
+    if !is_opt_mut_ref(f, x) && (mutating(f, p) || as_mut(f, init, p)) {
         let (v, t) = f.mut_place(init, true);
         if v.place { if let Some(c) = f.payload(p, &v, t) { return if c.is_empty() { "true".into() } else { c.join(" && ") }; } }
         let r = f.cx.gap("mutable payload in a condition chain", init.span);
@@ -489,16 +501,14 @@ fn checkout<'tcx>(f: &mut Fx<'_, 'tcx>, place: &str, t: Ty<'tcx>, p: P<'tcx>, ds
 /// `Some(x)` over `place.as_mut()`: the payload has to step out before it can be written.
 fn as_mut<'tcx>(f: &Fx<'_, 'tcx>, init: E<'tcx>, p: P<'tcx>) -> bool {
     let x = strip(f, init);
-    if matches!(f.ety(x).peel_refs().kind(), ty::Adt(_, a) if f.k(f.ety(x)) == K::Opt && a.types().next().is_some_and(|u| u.ref_mutability().is_some_and(|m| m.is_mut()))) {
-        return false;
-    }
+    if is_opt_mut_ref(f, x) { return false; }
     crate::slot::opt_mut(f, init) && !std::ptr::eq(x, Fx::unblock(init)) && { let mut b = vec![]; bindings(p, &mut b); b.iter().any(|(id, _)| f.mutated.contains(id)) }
 }
 
 /// `if let Some(x) = &mut place { .. }` whose body writes `x`.
 pub fn mut_if<'tcx>(f: &mut Fx<'_, 'tcx>, c: E<'tcx>, a: E<'tcx>, b: Option<E<'tcx>>, dst: Dst) -> Option<String> {
     let ExprKind::Let(l) = Fx::unblock(c).kind else { return None };
-    if !mutating(f, l.pat) { return None; }
+    if !mutating(f, l.pat) || is_opt_mut_ref(f, strip(f, l.init)) { return None; }
     if let Some(s) = some_pat(f, l.pat) {
         if crate::slot::slot_probe(f, l.init) {
             if irrefutable(f, s) || b.is_some() { return None; }
@@ -627,7 +637,7 @@ pub fn match_text<'tcx>(f: &mut Fx<'_, 'tcx>, s: E<'tcx>, arms: &'tcx [hir::Arm<
         let b = if b.is_empty() { "{}".into() } else if !needs_braces { b } else { format!("{{\n{b}\n}}") };
         out.push(format!("{p}{g} => {b}"));
     }
-    if guarded && !wild { out.push("_ => rt.panic(\"unreachable\")".into()); }
+    if guarded && !wild { out.push(format!("_ => {}", if dst == Dst::Unit { "rt.panic<()>(\"unreachable\")".into() } else { f.diverge() })); }
     format!("match {} {{\n{}\n}}", if mv { format!("move {}", v.s) } else { v.at(1) }, out.join("\n"))
 }
 
@@ -703,7 +713,7 @@ pub fn let_else<'tcx>(f: &mut Fx<'_, 'tcx>, p: P<'tcx>, init: E<'tcx>, els: &'tc
         }
     }
     let x = strip(f, init);
-    if mutating(f, p) || as_mut(f, init, p) {
+    if !is_opt_mut_ref(f, x) && (mutating(f, p) || as_mut(f, init, p)) {
         let n = f.opens.len();
         let (v, t) = f.mut_place(init, true);
         if v.place { if let Some(c) = f.payload(p, &v, t) { let u = f.body(|f| { f.undo(n); f.emit(e.clone()) }); f.emit(format!("if !({}) {{\n{u}\n}}", c.join(" && "))); return; } }

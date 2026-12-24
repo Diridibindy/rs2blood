@@ -711,6 +711,7 @@ pub fn rs.Heap.pop<T: Ord>(mut me: rs.Heap<T>) -> Option<T> {
 }
 pub fn rs.text(s: view str) -> view str { s }
 pub fn rs.opt_view<T>(o: Option<T>) -> Option<view T> { match o { .Some(x) => .Some(x), .None => .None } }
+pub fn rs.opt_box<T>(o: Option<Vec<T>>) -> Option<view T> { match o { .Some(v) => .Some(v[0]), .None => .None } }
 pub fn rs.opt_own(o: Option<view str>) -> Option<str> { match o { .Some(x) => .Some(x.to_owned()), .None => .None } }
 pub fn rs.split_views(s: view str, p: view str) -> Vec<view str> {
     let out: Vec<view str> = []
