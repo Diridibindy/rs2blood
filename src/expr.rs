@@ -212,6 +212,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         } } } } }
         let t = self.aty(e);
         if matches!(t.kind(), ty::Ref(_, _, m) if !m.is_mut()) && self.k(t) == K::Str { let v = self.ex(e, true); return crate::call::own_str(&v); }
+        if let ty::Ref(r, u, m) = t.kind() { if r.is_static() && !m.is_mut() && matches!(u.kind(), ty::Adt(..)) && !self.copy(u) { let v = self.ex(e, true); return crate::call::own(&v); } }
         if let (ty::Ref(_, u, m), ExprKind::Path(_) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::MethodCall(..)) = (t.kind(), &crate::pat::strip(self, e).kind) { if !m.is_mut() && matches!(u.kind(), ty::Slice(_)) { let x = crate::pat::strip(self, e); let v = self.ex(x, true); return if is_blood_vec(self, x) { crate::call::own(&v) } else { format!("{}.to_vec()", v.post()) }; } }
         // `Some(text)` keeps its own text too.
         if self.cx.kind(t) == K::Opt { if let ExprKind::Call(c, [x]) = Self::unblock(e).kind { if matches!(c.kind, ExprKind::Path(QPath::Resolved(_, p)) if matches!(p.res, Res::Def(DefKind::Ctor(..), _))) && self.ety(c).is_fn() && self.aty(x).is_ref() && matches!(self.k(self.aty(x)), K::Str | K::Slice) { return format!(".Some({})", self.stored(x, typed)); } } }

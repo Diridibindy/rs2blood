@@ -159,6 +159,21 @@ pub fn needs(cx: &Cx<'_>, known_cx: &HashSet<String>, known_io: &HashSet<String>
         if known_io.contains(&q) { io.insert(d); }
         if let Some(&(x, y)) = cx.adopted.get(&ns).and_then(|s| s.get(&n)) { if x { c.insert(d); } if y { io.insert(d); } }
     }
+    for id in tcx.hir_crate_items(()).free_items() {
+        if let hir::ItemKind::Impl(im) = tcx.hir_item(id).kind {
+            if im.of_trait.is_some() {
+                let tr = tcx.impl_trait_ref(id.owner_id.to_def_id()).skip_binder().def_id;
+                if !tr.is_local() && cx.ours(tr) {
+                    for a in tcx.associated_items(tr).in_definition_order() {
+                        let (ns, n) = cx.raw_name(a.def_id);
+                        let q = format!("{ns}.{n}");
+                        if known_cx.contains(&q) { c.insert(a.def_id); }
+                        if known_io.contains(&q) { io.insert(a.def_id); }
+                    }
+                }
+            }
+        }
+    }
     for set in [&mut c, &mut io] {
         loop {
             let n = set.len();
@@ -306,11 +321,12 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
     fn fields(&self, d: DefId, v: &ty::VariantDef, args: ty::GenericArgs<'tcx>) -> Vec<(String, String)> {
         let env = ty::TypingEnv::non_body_analysis(self.cx.tcx, d);
         v.fields.iter().filter_map(|f| {
-            let t = self.cx.norm(f.ty(self.cx.tcx, args).skip_norm_wip(), env);
+            let raw = f.ty(self.cx.tcx, args).skip_norm_wip();
+            let t = self.cx.norm(raw, env);
             if self.cx.kind(t) == K::Phantom { return None; }
             // Text and slices behind references are the struct's own copy here.
-            let s = match t.kind() { ty::Ref(_, u, m) if !m.is_mut() && matches!(u.kind(), ty::Slice(_)) => { let s = self.cx.ty(t, env); format!("Vec<{}>", &s[1..s.len() - 1]) } _ => self.cx.ty(t, env) };
-            let s = if let (K::Opt, ty::Adt(_, a)) = (self.cx.kind(t), t.kind()) { match a.types().next().unwrap().kind() { ty::Ref(_, u, _) if matches!(u.kind(), ty::Slice(_)) => { let s = self.cx.ty(t, env); format!("Option<Vec<{}>>", &s[8..s.len() - 2]) } _ => s } } else { s };
+            let s = match t.kind() { ty::Ref(_, u, m) if !m.is_mut() && matches!(u.kind(), ty::Slice(_)) => { let s = self.cx.ty(raw, env); format!("Vec<{}>", &s[1..s.len() - 1]) } _ => self.cx.ty(raw, env) };
+            let s = if let (K::Opt, ty::Adt(_, a)) = (self.cx.kind(t), t.kind()) { match a.types().next().unwrap().kind() { ty::Ref(_, u, _) if matches!(u.kind(), ty::Slice(_)) => { let s = self.cx.ty(raw, env); format!("Option<Vec<{}>>", &s[8..s.len() - 2]) } _ => s } } else { s };
             let s = if self.cx.static_field(f.did).is_some() { self.cx.strip_view(s) } else { s };
             Some((field(f.name.as_str()), if s.starts_with("fn(") { s } else { s.replace("view str", "str") }))
         }).collect()
@@ -796,7 +812,9 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
                     self.cx.gap(format!("impl of our trait for non-named type {st_blood}"), tcx.def_span(d));
                     return;
                 }
-                if g.is_empty() { self.cx.dyns.borrow_mut().insert(self.cx.abs(|| format!("impl\t{}\t{}\t{st_abs}", self.cx.qual(tr.def_id), self.cx.dyn_variant(st, env)))); }
+                let has_lt = tcx.generics_of(d).own_params.iter().any(|p| matches!(p.kind, ty::GenericParamDefKind::Lifetime))
+                    || matches!(st.kind(), ty::Adt(a, _) if tcx.generics_of(a.did()).own_params.iter().any(|p| matches!(p.kind, ty::GenericParamDefKind::Lifetime)));
+                if g.is_empty() && !has_lt { self.cx.dyns.borrow_mut().insert(self.cx.abs(|| format!("impl\t{}\t{}\t{st_abs}", self.cx.qual(tr.def_id), self.cx.dyn_variant(st, env)))); }
                 // `String`/`&str`, `u128`/`u64`, and distinct std iterators mapping to `rs.Iter` share one Blood impl.
                 let tr_abs = self.cx.abs(|| self.cx.qual(tr.def_id));
                 let st_head = st_abs.split('<').next().unwrap_or(&st_abs);

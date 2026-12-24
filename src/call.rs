@@ -232,8 +232,12 @@ pub fn arg_in<'tcx>(f: &mut Fx<'_, 'tcx>, a: E<'tcx>, want: Option<Ty<'tcx>>, ow
 pub fn arg<'tcx>(f: &mut Fx<'_, 'tcx>, a: E<'tcx>, want: Option<Ty<'tcx>>, owner: Option<DefId>) -> String {
     let a = Fx::unblock(a);
     let Some(want) = want else { return f.val(a, false) };
-    // A std container keeps its own copy of borrowed text.
-    if owner.is_none() && matches!(want.kind(), ty::Param(_)) && f.cx.kind(f.aty(a).peel_refs()) == K::Str { return f.stored(a, false); }
+    // A std container keeps its own copy of borrowed text and `&'static Adt` elements.
+    if owner.is_none() && matches!(want.kind(), ty::Param(_)) {
+        let at = f.aty(a);
+        if f.cx.kind(at.peel_refs()) == K::Str { return f.stored(a, false); }
+        if let ty::Ref(r, u, m) = at.kind() { if r.is_static() && !m.is_mut() && matches!(u.kind(), ty::Adt(..)) && !f.copy(u) { return f.stored(a, false); } }
+    }
     let generic = matches!(want.peel_refs().kind(), ty::Param(_));
     // A stored function: the value of its enum; where a closure is wanted, a closure that calls it.
     if let Some(u) = f.cx.callable(want) { if !want.is_ref() { if f.cx.stored_fn(u, f.env).is_some() { let x = match a.kind { ExprKind::Call(_, [x]) if f.cx.kind(want) == K::Box => x, _ => a }; if let Some(v) = f.fn_value(x, u) { return v.at(1); } return f.val(a, true); } } }
@@ -307,7 +311,7 @@ pub fn own_str(v: &V) -> String {
     if v.s.starts_with("rs.text(\"") { return own(v); }
     if v.view { return own(v); }
     if v.s.starts_with('"') && v.p == 100 { return v.s.clone(); }
-    if !v.place && !v.view && v.p == 100 && v.s.ends_with(')') { return v.s.clone(); }
+    if !v.place && !v.view && v.p == 100 && v.s.starts_with("rs.own(") { return v.s.clone(); }
     own(v)
 }
 

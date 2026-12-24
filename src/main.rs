@@ -177,7 +177,9 @@ fn merge(gen_: &Path, to: &Path, crates: Option<&[String]>) {
     for d in &dirs {
         globals(d, &mut gl);
         if let Some(name) = d.file_name() {
-            globals(&gen_.join("../src").join(name.to_string_lossy().replace('-', "_")), &mut gl);
+            let s = name.to_string_lossy().replace('-', "_");
+            globals(&gen_.join("../src").join(&s), &mut gl);
+            globals(&to.join("../src").join(&s), &mut gl);
         }
     }
     gl.sort();

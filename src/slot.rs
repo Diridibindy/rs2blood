@@ -158,7 +158,7 @@ pub fn place_v<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>) -> Option<V> {
             let mk = f.k(f.aty(mr));
             if !m.ends_with("::entry") || !matches!(mk, K::Map | K::BMap) { return None; }
             let v = base(f, mr);
-            let k = f.val(&margs[0], true);
+            let k = f.stored(&margs[0], true);
             if mk == K::BMap {
                 let kt = f.ety(&margs[0]).peel_refs();
                 let vt = f.ety(e).peel_refs();

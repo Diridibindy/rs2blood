@@ -60,7 +60,11 @@ pub fn own_v<'tcx>(f: &Fx<'_, 'tcx>, v: &V, t: Ty<'tcx>) -> String {
     if !v.parts.is_empty() { if let ty::Tuple(ts) = t.kind() { return format!("({})", v.parts.iter().zip(ts.iter()).map(|(v, t)| own_v(f, v, t)).collect::<Vec<_>>().join(", ")); } }
     if f.copy(t) && !t.is_ref() { return v.at(1); }
     if let Some(s) = slice_of(v, t) { return s; }
-    if let ty::Ref(_, u, _) = t.kind() { return if f.k(u) == K::Str { crate::call::own_str(v) } else { v.at(1) }; }
+    if let ty::Ref(r, u, m) = t.kind() {
+        if f.k(u) == K::Str { return crate::call::own_str(v); }
+        if r.is_static() && !m.is_mut() && matches!(u.kind(), ty::Adt(..)) && !f.copy(u) { return crate::call::own(v); }
+        return v.at(1);
+    }
     if v.place { return if v.view { crate::call::own(&v) } else { format!("move {}", v.s) }; }
     v.at(1)
 }
@@ -381,8 +385,8 @@ fn map_loop<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, s: &str, _t: Ty<'tcx>, w: &str, rev:
     let n = if w.starts_with("val") { &vs } else { &ks };
     f.in_loop(l, format!("for {i} in 0..{n}.len()"), |f| match w {
         "keys" => k(f, V::place(kp)),
-        "values" | "values_mut" => k(f, V::place(vp)),
-        _ => k(f, V { parts: vec![V::place(kp), V::place(vp)], ..V::default() }),
+        "values" | "values_mut" => k(f, V { seq: 2, ..V::place(vp) }),
+        _ => k(f, V { parts: vec![V::place(kp), V { seq: 2, ..V::place(vp) }], ..V::default() }),
     });
 }
 

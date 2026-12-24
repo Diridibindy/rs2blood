@@ -237,7 +237,13 @@ impl<'tcx> Cx<'tcx> {
 
     /// A type inside a container: borrowed text is stored as its own (mostly inline) copy, because
     /// Blood cannot keep `view str` of another container's element.
-    pub fn elem(&self, t: Ty<'tcx>, env: ty::TypingEnv<'tcx>) -> String { let s = self.ty(t, env); if s == "view str" { "str".into() } else { s } }
+    pub fn elem(&self, t: Ty<'tcx>, env: ty::TypingEnv<'tcx>) -> String {
+        if let ty::Ref(r, u, m) = t.kind() {
+            if r.is_static() && !m.is_mut() && matches!(u.kind(), ty::Adt(..)) { return self.strip_view(self.ty(u, env)); }
+        }
+        let s = self.ty(t, env);
+        if s == "view str" { "str".into() } else { s }
+    }
 
     /// The general spelling: fields, locals, type arguments, results.
     pub fn ty(&self, t: Ty<'tcx>, env: ty::TypingEnv<'tcx>) -> String {
@@ -250,9 +256,20 @@ impl<'tcx> Cx<'tcx> {
         self.ty_inner(t, env)
     }
 
-    fn ty_inner(&self, t: Ty<'tcx>, env: ty::TypingEnv<'tcx>) -> String {
-        let t = self.norm(t, env);
-        let a = |i: usize| match t.kind() { ty::Adt(_, args) => self.elem(args.types().nth(i).unwrap(), env), _ => unreachable!() };
+    fn ty_inner(&self, raw: Ty<'tcx>, env: ty::TypingEnv<'tcx>) -> String {
+        let t = self.norm(raw, env);
+        let a = |i: usize| {
+            if let ty::Adt(_, raw_args) = raw.kind() {
+                if let Some(rt) = raw_args.types().nth(i) {
+                    if let ty::Ref(r, u, m) = rt.kind() {
+                        if r.is_static() && !m.is_mut() && matches!(u.kind(), ty::Adt(..)) {
+                            return self.strip_view(self.ty(u, env));
+                        }
+                    }
+                }
+            }
+            match t.kind() { ty::Adt(_, args) => self.elem(args.types().nth(i).unwrap(), env), _ => unreachable!() }
+        };
         let o = |i: usize| match t.kind() { ty::Adt(_, args) => self.ty(args.types().nth(i).unwrap(), env), _ => unreachable!() };
         match t.kind() {
             ty::Bool => "bool".into(),
