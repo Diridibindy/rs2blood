@@ -469,6 +469,21 @@ impl<'tcx> Cx<'tcx> {
         }
     }
 
+    /// Whether `t` has direct or transitive interior mutability (`Cell`, `RefCell`, locks, atomics),
+    /// stopping at `Rc`/`Weak` (which mutate through `cx`'s arena rather than through the handle).
+    pub fn has_interior_mut(&self, t: Ty<'tcx>, depth: u8) -> bool {
+        if depth > 6 { return false; }
+        let k = self.kind(t);
+        if matches!(k, crate::types::K::Cell | crate::types::K::Lock | crate::types::K::Atomic | crate::types::K::Once) { return true; }
+        if matches!(k, crate::types::K::Rc | crate::types::K::Weak) { return false; }
+        match t.kind() {
+            ty::Adt(a, args) if self.ours(a.did()) => a.all_fields().any(|f| self.has_interior_mut(f.ty(self.tcx, args).skip_norm_wip(), depth + 1)),
+            ty::Tuple(ts) => ts.iter().any(|u| self.has_interior_mut(u, depth + 1)),
+            ty::Array(u, _) => self.has_interior_mut(u, depth + 1),
+            _ => false,
+        }
+    }
+
     /// The `Deref::deref` impl method for one of our own ADT types, if any.
     pub fn deref_impl(&self, t: Ty<'tcx>) -> Option<DefId> {
         let ty::Adt(a, _) = t.kind() else { return None };

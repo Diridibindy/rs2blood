@@ -73,6 +73,8 @@ impl<'tcx> hir::intravisit::Visitor<'tcx> for S<'_, 'tcx> {
             }
             ExprKind::Call(_, args) => if let Some(d) = self.cx.callee(self.tr, e) {
                 if self.cx.ours(d) { for (i, a) in args.iter().enumerate() { self.calls.push((d, i, a)); } } else if writes(&self.cx.short(d)) { if let Some(a) = args.first() { self.ops.push(a); } }
+            } else {
+                for a in args { if self.tr.expr_ty_adjusted_opt(a).is_some_and(|t| matches!(t.kind(), rustc_middle::ty::Ref(_, u, _) if self.cx.has_interior_mut(u, 0))) { self.ops.push(a); } }
             },
             _ => {}
         }

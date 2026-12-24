@@ -6,6 +6,8 @@ as roots, along with everything they reach. `<to>/dropped.tsv` lists the rest.""
 import collections, glob, os, re, shutil, sys
 
 gen, src, to = sys.argv[1:4]
+only = set(sys.argv[4:]) if len(sys.argv) > 4 else None
+only_src = {c.replace('-', '_') for c in only} if only else None
 CLEAN = re.compile(r'//[^\n]*|"(?:[^"\\\n$]|\\.|\$(?!\{))*"')
 TOKEN = re.compile(r'(\.?)\b([A-Za-z_]\w*)\b(\s*[(<:]|)')
 QUAL = re.compile(r'\b([A-Z]\w*)\.([a-z_]\w*)\b')
@@ -76,9 +78,14 @@ def strip_half(name):
 files = [
     f for f in glob.glob(gen + '/**/*.blood', recursive=True)
     if not os.path.relpath(f, gen).startswith(('_dyn', '_rs', '_hand'))
+    and (only is None or os.path.relpath(f, gen).split('/')[0] in only)
 ]
 roots_ns = {re.sub('-', '_', os.path.relpath(f, gen).split('/')[0]) for f in files}
-has_graph = {os.path.basename(os.path.dirname(f)) for f in glob.glob(gen + '/*/calls.tsv')}
+has_graph = {
+    os.path.basename(os.path.dirname(f))
+    for f in glob.glob(gen + '/*/calls.tsv')
+    if only is None or os.path.basename(os.path.dirname(f)) in only
+}
 
 items, order = {}, collections.defaultdict(list)
 by_word = collections.defaultdict(list)      # fallback word-based index
@@ -168,6 +175,7 @@ edges = collections.defaultdict(set)         # FROM -> {TO}
 impls_by_trait = collections.defaultdict(list) # trait:M -> [(type:T, IMPL_FN)]
 impls_by_type = collections.defaultdict(list)  # type:T -> [(trait:M, IMPL_FN)]
 for cf in glob.glob(gen + '/*/calls.tsv'):
+    if only is not None and os.path.basename(os.path.dirname(cf)) not in only: continue
     with open(cf) as fh:
         for l in fh:
             c = l.rstrip('\n').split('\t')
@@ -180,11 +188,17 @@ for cf in glob.glob(gen + '/*/calls.tsv'):
 # Load arenas and dyn tables.
 arenas = {}
 for af in glob.glob(gen + '/*/arenas.tsv'):
+    if only is not None and os.path.basename(os.path.dirname(af)) not in only: continue
     for l in open(af):
         c = l.rstrip('\n').split('\t')
         if len(c) > 1: arenas[c[0]] = c[1]
 
-dyn_rows = [l.rstrip('\n').split('\t') for df in glob.glob(gen + '/*/dyn.tsv') for l in open(df)]
+dyn_rows = [
+    l.rstrip('\n').split('\t')
+    for df in glob.glob(gen + '/*/dyn.tsv')
+    if only is None or os.path.basename(os.path.dirname(df)) in only
+    for l in open(df)
+]
 dyn_sigs = collections.defaultdict(list)  # trait_q -> [(target, head)]
 dyn_impls = collections.defaultdict(list) # trait_q -> [type_abs]
 dyn_fns = collections.defaultdict(list)   # fn_short (e.g. FBool4b18) -> [(ns, sig)]
@@ -329,8 +343,8 @@ for k in by_word[None]: mark_item(k)
 
 # Collect roots from hand-written `src/`, `_hand/`, and `_rs/rs.blood`.
 src_files = (
-    glob.glob(src + '/**/*.blood', recursive=True)
-    + glob.glob(gen + '/_hand/**/*.blood', recursive=True)
+    [f for f in glob.glob(src + '/**/*.blood', recursive=True) if only_src is None or os.path.relpath(f, src).split('/')[0] in only_src]
+    + [f for f in glob.glob(gen + '/_hand/**/*.blood', recursive=True) if only is None or os.path.relpath(f, gen + '/_hand').split('/')[0] in only]
     + glob.glob(gen + '/_rs/rs.blood')
 )
 src_text = '\n'.join(open(f).read() for f in src_files)

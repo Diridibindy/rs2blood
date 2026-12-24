@@ -949,7 +949,8 @@ pub fn convert<'tcx>(f: &mut Fx<'_, 'tcx>, s: &str, from: Ty<'tcx>, to: Ty<'tcx>
                 let same = f.cx.tcx.erase_and_anonymize_regions(r.self_ty()) == to || matches!((r.self_ty().kind(), to.kind()), (ty::Adt(a, _), ty::Adt(b, _)) if a == b);
                 if same && (a == from || a.peel_refs() == from.peel_refs()) {
                     let d = f.cx.tcx.associated_items(imp).in_definition_order().next().unwrap().def_id;
-                    return format!("{}({s})", f.cx.qual(d));
+                    let cx_arg = if f.cx.needs_cx.borrow().contains(&d) { "mut cx, " } else { "" };
+                    return format!("{}({cx_arg}{s})", f.cx.qual(d));
                 }
             }
         }

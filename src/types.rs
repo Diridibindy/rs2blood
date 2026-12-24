@@ -382,7 +382,7 @@ impl<'tcx> Cx<'tcx> {
     pub fn closure_args(&self, i: &[Ty<'tcx>], env: ty::TypingEnv<'tcx>) -> String {
         i.iter().map(|t| {
             let mut p = self.param(*t, None, env);
-            if p.mode.is_empty() && matches!(self.norm(*t, env).kind(), ty::Ref(_, u, _) if matches!(self.kind(u), K::Cell | K::Lock)) { p.mode = "mut"; }
+            if p.mode.is_empty() && matches!(self.norm(*t, env).kind(), ty::Ref(_, u, _) if self.has_interior_mut(u, 0)) { p.mode = "mut"; }
             format!("{}{}{}", p.mode, if p.mode.is_empty() { "" } else { " " }, p.ty)
         }).collect::<Vec<_>>().join(", ")
     }

@@ -271,7 +271,7 @@ pub fn arg<'tcx>(f: &mut Fx<'_, 'tcx>, a: E<'tcx>, want: Option<Ty<'tcx>>, owner
         }
     }
     match want.kind() {
-        ty::Ref(_, u, m) if m.is_mut() || owner.is_none() && matches!(f.cx.kind(u), K::Cell | K::Lock) => {
+        ty::Ref(_, u, m) if m.is_mut() || owner.is_none() && f.cx.has_interior_mut(u, 0) => {
             let x = crate::pat::strip(f, a);
             if let Some(p) = crate::slot::place_mut(f, x) { return format!("mut {p}"); }
             let v = f.ex(x, false);
@@ -309,7 +309,8 @@ pub fn arg<'tcx>(f: &mut Fx<'_, 'tcx>, a: E<'tcx>, want: Option<Ty<'tcx>>, owner
 pub fn into<'tcx>(f: &mut Fx<'_, 'tcx>, a: E<'tcx>, to: Ty<'tcx>) -> String {
     let from = f.aty(a);
     if f.k(from) == K::Str && f.k(to) == K::Str { return if from.is_ref() { let v = f.ex(a, true); own_str(&v) } else { f.val(a, true) }; }
-    f.val(a, true)
+    let s = f.val(a, true);
+    crate::stdmap::convert(f, &s, from, to, a)
 }
 
 /// Owned text from a borrowed one; literals are already owned.
@@ -469,7 +470,7 @@ pub fn closure_lit<'tcx>(f: &mut Fx<'_, 'tcx>, c: &'tcx hir::Closure<'tcx>) -> S
         let t = f.tr.pat_adjustments().get(p.pat.hir_id).and_then(|a| a.first()).map(|a| a.source).unwrap_or(f.tr.pat_ty(p.pat));
         let t = f.cx.norm(f.inst_ty(t), f.env);
         let mut prm = f.cx.param(t, None, f.env);
-        if prm.mode.is_empty() && matches!(t.kind(), ty::Ref(_, u, _) if matches!(f.cx.kind(u), K::Cell | K::Lock)) { prm.mode = "mut"; }
+        if prm.mode.is_empty() && matches!(t.kind(), ty::Ref(_, u, _) if f.cx.has_interior_mut(u, 0)) { prm.mode = "mut"; }
         let n = match p.pat.kind {
             hir::PatKind::Binding(_, id, n, None) => f.declare(id, n.as_str(), prm.ty.starts_with("view ")),
             hir::PatKind::Wild => "_".into(),
