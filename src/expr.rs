@@ -314,7 +314,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         Some(V::atom(format!("cx.{a}.insert({}.{}([{v}]))", self.ty(d), self.cx.dyn_variant(s, self.env))))
     }
 
-    fn deref(&mut self, v: V, t: Ty<'tcx>, e: E<'tcx>) -> V {
+    pub fn deref(&mut self, v: V, t: Ty<'tcx>, e: E<'tcx>) -> V {
         match self.cx.kind(t) {
             K::Box if crate::types::is_writer(self.cx, t) => v,
             K::Box if !matches!(self.ty(t.peel_refs()).as_str(), "str") && self.ty(t.peel_refs()).starts_with("Vec<") => V { seq: 1, ..V::place(format!("{}[0]", v.post())) },
@@ -404,7 +404,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
                 cast(&v, from, to)
             }
             ExprKind::Tup([]) => V::atom("()"),
-            ExprKind::Tup(es) => { let ps: Vec<String> = es.iter().map(|x| self.nested(|f| V::bin(f.stored(x, typed), 1)).s).collect(); V::atom(format!("({})", ps.join(", "))) }
+            ExprKind::Tup(es) => { let listed = matches!(self.cx.tcx.parent_hir_node(e.hir_id), hir::Node::Expr(p) if matches!(p.kind, ExprKind::Array(_))); let ps: Vec<String> = es.iter().map(|x| { let s = self.nested(|f| V::bin(f.stored(x, typed), 1)).s; if listed && matches!(x.kind, ExprKind::AddrOf(..)) && self.k(self.ety(x).peel_refs()) == K::Vec && !s.ends_with(')') { format!("{s}.view_of()") } else { s } }).collect(); V::atom(format!("({})", ps.join(", "))) }
             ExprKind::Array(es) => { let ps: Vec<String> = es.iter().enumerate().map(|(i, x)| self.nested(|f| V::bin(f.stored(x, typed || i > 0), 1)).s).collect(); V::atom(format!("[{}]", ps.join(", "))) }
             ExprKind::Repeat(x, _) => {
                 let n = match self.ety(e).kind() { ty::Array(_, n) => n.try_to_target_usize(self.cx.tcx).unwrap_or(0), _ => 0 };

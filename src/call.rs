@@ -323,7 +323,14 @@ pub fn arg<'tcx>(f: &mut Fx<'_, 'tcx>, a: E<'tcx>, want: Option<Ty<'tcx>>, owner
             let v = f.ex(x, !generic);
             if v.view && f.k(f.aty(x)) == K::Vec { format!("{}.view_of()", v.post()) } else { v.s }
         }
-        ty::Ref(..) => { let x = crate::pat::strip(f, a); f.ex(x, !generic).s }
+        ty::Ref(_, u, _) => {
+            let x = crate::pat::strip(f, a);
+            let v = f.ex(x, !generic);
+            // `&handle` where the value behind it is wanted.
+            let (t, got) = (f.aty(x), f.cx.norm(f.tr.expr_ty_adjusted(a), f.env));
+            if !std::ptr::eq(x, a) && f.k(t) == K::Rc && !generic && matches!(got, g if g.peel_refs() == f.inst_ty(u)) && f.k(u) != K::Rc { return f.deref(v, t, x).s; }
+            v.s
+        }
         _ => {
             if let Some(o) = owner {
                 match f.cx.conv_bound(want, o) {

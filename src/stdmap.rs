@@ -671,6 +671,7 @@ fn special<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, c: &Call<'tcx>, k: &str, unused: bool
         "Display::fmt" | "Debug::fmt" => { let x = crate::pat::strip(f, c.r()); let l = crate::slot::base(f, &args[0]); let v = f.ex(x, false); let s = crate::macros::shown(f, &v, f.ety(x), h == "Debug", x); return Some(V::bin(format!("{l}.push({s})"), 0)); }
         "fmt::format" => { let v = crate::macros::text(f, &args[0]); return v; }
         "process::exit" => { f.cx.io_used.set(true); let v = f.op(&args[0], true); return Some(V::atom(format!("rs.exit({})", v.s))); }
+        "mem::size_of" => { let ExprKind::Call(p, _) = c.e.kind else { return None }; let t = f.inst_args(f.tr.node_args(p.hir_id)).types().next()?; return Some(V::atom(format!("std.mem.size_of<{}>()", f.ty(t)))) }
         "intrinsics::transmute" | "mem::transmute" => {
             let from = f.aty(&args[0]);
             let v = f.op(&args[0], true);

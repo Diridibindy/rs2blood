@@ -701,6 +701,10 @@ fn chain_text<'tcx>(f: &mut Fx<'_, 'tcx>, x: E<'tcx>, tup: Option<&'tcx [hir::Ex
 }
 
 pub fn let_else<'tcx>(f: &mut Fx<'_, 'tcx>, p: P<'tcx>, init: E<'tcx>, els: &'tcx hir::Block<'tcx>) {
+    // `(Some(a), Some(b)) = (&x, &y)`: one part after the other, each read in place.
+    if let (hir::PatKind::Tuple(ps, dots), ExprKind::Tup(xs)) = (p.kind, Fx::unblock(init).kind) {
+        if dots.as_opt_usize().is_none() && ps.len() == xs.len() && xs.iter().all(|x| f.ety(x).is_ref()) { for (p, x) in ps.iter().zip(xs) { let_else(f, p, x, els); } return; }
+    }
     let e = f.body(|f| f.block(els, Dst::Unit));
     let e = match e.rfind('\n').map_or(0, |i| i + 1) {
         i if e[i..].starts_with("rt.panic") => format!("{}return {}", &e[..i], e[i..].replacen("rt.panic<()>", "rt.panic", 1)),
@@ -834,6 +838,8 @@ fn let_name<'tcx>(f: &mut Fx<'_, 'tcx>, id: HirId, name: &str, t: Ty<'tcx>, init
     if let ExprKind::Path(hir::QPath::Resolved(_, p)) = strip(f, init).kind { if let rustc_hir::def::Res::Local(from) = p.res { if let Some(d) = f.dyn_names.get(&from).cloned() { f.dyn_names.insert(id, d); } } }
     let i = Fx::unblock(init);
     if let ExprKind::Closure(c) = i.kind { f.closures.insert(id, c); return; }
+    // A closure parameter under a second name: Blood lets no binding hold one.
+    if let ExprKind::Path(hir::QPath::Resolved(_, p)) = i.kind { if let hir::def::Res::Local(_) = p.res { if matches!(f.ety(i).kind(), ty::Param(_)) && f.cx.fn_bound(f.ety(i), f.owner).is_some() { let v = f.ex(i, false); f.bind(id, v); return; } } }
     if f.k(t) == K::Iter {
         let v = crate::iter::iter_value(f, i);
         let n = f.declare(id, name, false);
