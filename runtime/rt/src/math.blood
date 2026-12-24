@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+// Based on glibc 2.44; see LICENSES/LGPL-2.1.txt.
 namespace rt
 
 // Rust's `f32::sin` and friends call glibc, and glibc's results are not always the correctly
