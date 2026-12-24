@@ -446,7 +446,27 @@ fn btree_bounds<'tcx>(f: &mut Fx<'_, 'tcx>, r: E<'tcx>) -> Option<(String, Strin
 }
 
 fn bmap_loop<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, s: &str, _t: Ty<'tcx>, w: &str, rev: bool, e: E<'tcx>, k: Sink<'_, 'a, 'tcx>) {
-    if w.ends_with("mut") { let x = f.todo("BTreeMap mutable iteration", e); f.emit(x.s); return; }
+    if w.ends_with("mut") {
+        // Each value steps out of the map for its turn.
+        let ty::Adt(_, a) = _t.peel_refs().kind() else { let x = f.todo("BTreeMap mutable iteration", e); f.emit(x.s); return };
+        let (kt, vt) = (a.types().nth(0).unwrap(), a.types().nth(1).unwrap());
+        let label = f.next_label.take();
+        f.hint = None;
+        let (ks, i, l) = (f.t("keys"), f.t("i"), f.t("bval"));
+        let vts = f.ty(vt);
+        f.emit(format!("let {ks} = {s}.keys_cloned()"));
+        let at = if rev { format!("{ks}[{ks}.len() - 1 - {i}]") } else { format!("{ks}[{i}]") };
+        let key = if f.copy(kt) { at.clone() } else { format!("{at}.clone()") };
+        f.in_loop(label, format!("for {i} in 0..{ks}.len()"), |f| {
+            f.emit(format!("let {l}: Vec<{vts}> = rs.opt_vec({s}.remove({at}))"));
+            let n = f.opens.len();
+            f.opened(l.clone(), format!("{s}.insert({key}, rs.back(move {l}))"));
+            let v = V { seq: 1, ..V::place(format!("{l}[0]")) };
+            k(f, if w == "values_mut" { v } else { V { parts: vec![V::place(at.clone()), v], ..V::default() } });
+            f.close_all(n);
+        });
+        return;
+    }
     let (n, i) = (f.t("keys"), f.t("i"));
     f.emit(format!("let {n} = {s}.keys_cloned()"));
     let l = f.next_label.take();
