@@ -1,10 +1,15 @@
 # rs2blood
 
+> [!IMPORTANT]
+> **This project is no longer maintained.** For translating Rust to Blood, see
+> [blood-anything](https://github.com/cmdr-chara/blood-anything) instead, which looks more promising. Its typed Rust
+> translator is being developed in [pull request #1](https://github.com/cmdr-chara/blood-anything/pull/1).
+
 An experimental **Rust → [Blood](https://blood-lang.org/)** transpiler built directly on `rustc`'s compiler internals (`rustc_driver`, `TyCtxt`, and typed, macro-expanded HIR), paired with a self-contained pure Blood runtime (`runtime/rt` and `runtime/rs`).
 
 Instead of parsing syntax with regexes or Tree-sitter, `rs2blood` runs as a `rustc` driver (or `RUSTC_WORKSPACE_WRAPPER` under Cargo) after Rust type checking and macro expansion. It emits complete Blood packages per crate, replacing only unsupported sub-expressions with loud, typed `rt.todo("reason")` stubs and recording every gap in `gaps.tsv`.
 
-> **Status: Work in progress.** `rs2blood` translates real upstream Rust crates (generics, sorting/graph/string/DP algorithms, bit-level IEEE-754 math, binary parsers, iterator pipelines, `Result`/`?`, `Cell`/`RefCell`/`Rc`, `dyn Trait`, and multi-crate Cargo workspaces up to 500k+ LOC) into Blood with **zero `[load]` errors** across all 10 standard benchmark crates (`TheAlgorithms/Rust`, `libm`, `serde_json`, `regex`, `image`, `imageproc`, `itertools`, `log`, `ryu`, `itoa`) and produces natively runnable Blood binaries verified with `blood test --engine native`. Complex external crates still hit `[check]`/`[access]` errors or `rt.todo` gaps — see [Current limits](#current-limits) below.
+> **Status when development stopped (December 2026):** `rs2blood` translates real upstream Rust crates (generics, sorting/graph/string/DP algorithms, bit-level IEEE-754 math, binary parsers, iterator pipelines, `Result`/`?`, `Cell`/`RefCell`/`Rc`, `dyn Trait`, and multi-crate Cargo workspaces up to 500k+ LOC) into Blood with **zero `[load]` errors** across all 10 standard benchmark crates (`TheAlgorithms/Rust`, `libm`, `serde_json`, `regex`, `image`, `imageproc`, `itertools`, `log`, `ryu`, `itoa`) and produces natively runnable Blood binaries verified with `blood test --engine native`. Complex external crates still hit `[check]`/`[access]` errors or `rt.todo` gaps — see [Current limits](#current-limits) below.
 
 ## What it translates
 
@@ -80,7 +85,7 @@ Pass `STUB=1` to `./rs2blood check` to automatically replace load-stage failing 
 
 ## Current limits
 
-This is an actively developed transpiler — please expect sharp edges on arbitrary crates:
+Development has stopped, so these limits will stay:
 
 - **Not drop-in 100% automatic on arbitrary crates:** Because `rs2blood` emits 100% of a crate (rather than skipping unsupported functions), large external crates typically clear `[load]` cleanly but still have `[check]` / `[access]` errors or `rt.todo` gaps that require iterative translator fixes or hand overrides.
 - **Polymorphic associated types & generic traits:** Concrete call sites on local traits with associated types or generic parameters are monomorphized automatically, while uninstantiated polymorphic definitions (and cross-crate generic traits) still fall back to `rt.Opaque` or `[check]` errors.
