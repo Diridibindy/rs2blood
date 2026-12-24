@@ -399,7 +399,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
                 if self.cx.kind(from) == K::Ordering { let v = self.ex(x, false); return cast(&V::atom(format!("rs.cmp_int({})", v.at(1))), self.cx.tcx.types.i32, to); }
                 if from.is_enum() && matches!(from.kind(), ty::Adt(a, _) if self.cx.ours(a.did())) { let v = self.ex(x, false); return cast(&V::atom(format!("{}.discr()", v.post())), self.cx.tcx.types.i64, to); }
                 if matches!(to.kind(), ty::FnPtr(..)) { if let Some(v) = self.fn_value(x, to) { return v; } }
-                if matches!(from.kind(), ty::FnDef(..) | ty::Closure(..) | ty::FnPtr(..)) || from.is_raw_ptr() || to.is_raw_ptr() { return if from.is_raw_ptr() || to.is_raw_ptr() { self.todo("raw pointer cast", e) } else { self.ex(x, typed) }; }
+                if matches!(from.kind(), ty::FnDef(..) | ty::Closure(..) | ty::FnPtr(..)) || from.is_raw_ptr() || to.is_raw_ptr() { return if to.is_raw_ptr() && !from.is_raw_ptr() { self.todo("raw pointer cast", e) } else { self.ex(x, typed) }; }
                 let v = self.ex(x, false);
                 cast(&v, from, to)
             }

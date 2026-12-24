@@ -622,7 +622,7 @@ pub fn scan_adopted(dir: &std::path::Path, out: &mut HashMap<String, HashMap<Str
             for k in ["struct ", "enum ", "const ", "trait "] { if let Some(r) = l.strip_prefix(k) { m.insert(word(r), (false, false)); } }
             let (name, r) = if let Some(r) = l.strip_prefix("fn ") { (word(r), r) } else if let (Some(r), false) = (l.strip_prefix("    fn "), tr.is_empty()) { (format!("{tr}.{}", word(r)), r) } else { continue };
             let head = r.split(" {").next().unwrap_or(r);
-            m.insert(name, (head.contains("cx: rs.Cx"), r.contains("needs { std.sys.Host }")));
+            m.insert(name, (head.contains("cx: rs.Cx"), r.contains("needs { std.sys.Host }") || std::env::var("RS2BLOOD_ROW").is_ok_and(|w| !w.is_empty() && r.contains(&format!("needs {{ {w} }}")))));
         }
     }
 }

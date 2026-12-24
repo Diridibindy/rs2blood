@@ -686,6 +686,20 @@ pub fn iter_value<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, e: E<'tcx>) -> V {
 }
 
 /// `for pat in iter { body }`
+/// Whether `e` leaves the loop `id`.
+fn breaks<'tcx>(e: E<'tcx>, id: hir::HirId) -> bool {
+    struct B(hir::HirId, bool);
+    impl<'v> hir::intravisit::Visitor<'v> for B {
+        fn visit_expr(&mut self, e: &'v hir::Expr<'v>) {
+            if let ExprKind::Break(d, _) = e.kind { if d.target_id == Ok(self.0) { self.1 = true; } }
+            hir::intravisit::walk_expr(self, e);
+        }
+    }
+    let mut b = B(id, false);
+    hir::intravisit::Visitor::visit_expr(&mut b, e);
+    b.1
+}
+
 pub fn for_loop<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, s: E<'tcx>, arms: &'tcx [hir::Arm<'tcx>], e: E<'tcx>) {
     // match into_iter(x) { mut iter => loop { match next(&mut iter) { None => break, Some(pat) => body } } }
     let (ExprKind::Call(_, [x]), ExprKind::Loop(b, _, _, _)) = (s.kind, arms[0].body.kind) else { let v = f.todo("for shape", e); f.emit(v.s); return };
@@ -707,6 +721,8 @@ pub fn for_loop<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, s: E<'tcx>, arms: &'tcx [hir::Ar
     };
     let x = Fx::unblock(x);
     let t = f.ety(x);
+    // Two sequences to write to: the body once for each, unless it ends the loop.
+    if meth(f, x).is_some_and(|m| m.0 == "Iterator::chain") && f.tr.node_type_opt(pat.hir_id).is_some_and(|t| t.ref_mutability().is_some_and(|m| m.is_mut())) && !breaks(body, arms[0].body.hir_id) { f.next_label = None; f.hint = None; return each(f, x, false, k); }
     if multi(f, x) { return each_vec(f, x, false, k); }
     if is_iter(f, t) || f.k(t) == K::Range { each(f, x, false, k) } else { into_iter_value(f, x, t, false, k) }
     f.hint = None;

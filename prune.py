@@ -96,6 +96,7 @@ by_free_fn = collections.defaultdict(list)   # free fn short name -> [k]
 by_const = collections.defaultdict(list)     # const short name -> [k]
 by_mono = collections.defaultdict(list)      # generated unique fn name -> [k]
 type_items = collections.defaultdict(list)   # type:fq or TypeShort -> [k] (struct/enum/trait/impl/helpers)
+impl_heads = {}                              # k -> (TraitShort, TypeShort)
 item_meta = {}                               # k -> (crate, kind, fq, base_fq, need_words)
 
 for f in files:
@@ -148,6 +149,7 @@ for f in files:
             y = last(ty)[0].split('.')[-1]
             need = {y}
             item_meta[k] = (crate, 'impl', '', '', need)
+            impl_heads[k] = (last(tr)[0].split('.')[-1], y)
             type_items[y].append(k)
             by_word[y].append(k)
         elif kind == 'const':
@@ -184,6 +186,10 @@ for cf in glob.glob(gen + '/*/calls.tsv'):
             elif len(c) == 4 and c[0] == 'impl':
                 impls_by_trait[c[1]].append((c[2], c[3]))
                 impls_by_type[c[2]].append((c[1], c[3]))
+
+impl_fns = collections.defaultdict(list)       # (TraitShort, TypeShort) -> [IMPL_FN]
+for ty, l in impls_by_type.items():
+    for tr, imp in l: impl_fns[(tr[6:].split('.')[-2], ty[5:].rsplit('.', 1)[-1])].append(imp)
 
 # Load arenas and dyn tables.
 arenas = {}
@@ -236,6 +242,9 @@ def mark_item(k):
         if kind in ('struct', 'enum', 'trait'):
             mark_node(f'type:{fq}')
             mark_type_short(fq.rsplit('.', 1)[-1])
+    # An impl stays whole, so what its functions call stays too.
+    if k in impl_heads:
+        for imp in impl_fns.get(impl_heads[k], ()): mark_node(imp)
 
 
 def mark_node(node):

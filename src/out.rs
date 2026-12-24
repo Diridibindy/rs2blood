@@ -48,7 +48,8 @@ fn literals(s: &str) -> String {
 }
 
 pub fn indent(src: &str) -> String {
-    let src = &literals(src);
+    // A row of the project's own, which contains `std.sys.Host`, where hand-written code below needs more.
+    let src = &match std::env::var("RS2BLOOD_ROW") { Ok(r) if !r.is_empty() => literals(src).replace("needs { std.sys.Host }", &format!("needs {{ {r} }}")), _ => literals(src) };
     let mut o = String::new();
     let mut d = 0i32;
     let mut ds: Vec<i32> = vec![];

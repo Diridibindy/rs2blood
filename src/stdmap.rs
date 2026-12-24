@@ -24,7 +24,7 @@ const TABLE: &[(&str, &str, &str)] = &[
     ("BTreeMap::new", "std.BTreeMap.new()", ""), ("BTreeMap::len", "$0.len()", ""), ("BTreeMap::is_empty", "$0.is_empty()", ""), ("BTreeMap::clear", "$0.clear()", ""), ("BTreeMap::contains_key", "$0.contains($1)", ""), ("BTreeMap::remove", "$0.remove($1)", ""), ("BTreeMap::pop_first", "$0.pop_first()", ""), ("BTreeMap::pop_last", "$0.pop_last()", ""),
     ("HashSet::new", "Set.new()", ""), ("HashSet::with_capacity", "Set.with_capacity($1)", ""), ("HashSet::len", "$0.len()", ""), ("HashSet::is_empty", "$0.is_empty()", ""), ("HashSet::clear", "$0.clear()", ""), ("HashSet::contains", "$0.contains($1)", ""), ("HashSet::insert", "$0.insert($1)", ""), ("HashSet::remove", "$0.remove($1)", ""), ("HashSet::shift_remove", "$0.shift_remove($1)", ""), ("HashSet::retain", "$0.retain($1)", ""), ("HashSet::is_subset", "$0.is_subset($1)", ""),
     ("BTreeSet::new", "std.BTreeSet.new()", ""), ("BTreeSet::len", "$0.len()", ""), ("BTreeSet::is_empty", "$0.is_empty()", ""), ("BTreeSet::clear", "$0.clear()", ""), ("BTreeSet::contains", "$0.contains($1)", ""), ("BTreeSet::insert", "$0.insert($1)", ""), ("BTreeSet::remove", "$0.remove($1)", ""), ("BTreeSet::pop_first", "$0.pop_first()", ""),
-    ("mem::take", "std.mem.take($1)", ""), ("mem::replace", "std.mem.replace($1, $2)", ""), ("mem::swap", "std.mem.swap($1, $2)", ""), ("mem::drop", "()", ""), ("cmp::min", "std.num.min($1, $2)", ""), ("cmp::max", "std.num.max($1, $2)", ""),
+    ("mem::take", "std.mem.take($1)", ""), ("mem::replace", "std.mem.replace($1, $2)", ""), ("mem::swap", "std.mem.swap($1, $2)", ""), ("mem::drop", "()", ""), ("ptr::null_mut", "0", ""), ("ptr::null", "0", ""), ("cmp::min", "std.num.min($1, $2)", ""), ("cmp::max", "std.num.max($1, $2)", ""),
     ("Ordering::then", "rs.then($0, $1)", ""), ("Ordering::reverse", "rs.reverse($0)", ""), ("Ordering::is_lt", "($0 is .Less)", ""), ("Ordering::is_gt", "($0 is .Greater)", ""), ("Ordering::is_eq", "($0 is .Equal)", ""), ("Ordering::is_ne", "!($0 is .Equal)", ""), ("Ordering::is_le", "!($0 is .Greater)", ""), ("Ordering::is_ge", "!($0 is .Less)", ""),
     ("stdio::stdout", "rs.Writer.Out", ""), ("stdio::stderr", "rs.Writer.Err", ""), ("Stdout::lock", "$0", ""), ("Stderr::lock", "$0", ""),
     ("BinaryHeap::new", "rs.Heap.new()", ""), ("BinaryHeap::push", "$0.push($1)", ""), ("BinaryHeap::pop", "$0.pop()", ""), ("BinaryHeap::len", "$0.v.len()", ""), ("BinaryHeap::is_empty", "$0.v.is_empty()", ""), ("BinaryHeap::clear", "$0.v.clear()", ""), ("BinaryHeap::peek", "rs.first($0.v)", "v"),
@@ -675,6 +675,8 @@ fn special<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, c: &Call<'tcx>, k: &str, unused: bool
         "intrinsics::transmute" | "mem::transmute" => {
             let from = f.aty(&args[0]);
             let v = f.op(&args[0], true);
+            // Only a lifetime changes.
+            if !from.is_integral() && f.ty(from) == f.ty(t) { return Some(v); }
             if from.is_integral() {
                 if let ty::Adt(a, _) = t.kind() {
                     if f.cx.ours(a.did()) && a.is_enum() && a.variants().iter().all(|v| v.fields.is_empty()) && f.cx.generics(a.did()).is_empty() {

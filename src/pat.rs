@@ -263,6 +263,18 @@ fn conds_in<'tcx>(f: &mut Fx<'_, 'tcx>, p: P<'tcx>, v: &V) -> Vec<String> {
 }
 
 fn variant_cond<'tcx>(f: &mut Fx<'_, 'tcx>, p: P<'tcx>, v: &V) -> Vec<String> {
+    // `Some(Some(x))` over `Option<&Option<T>>`: a name for what is between, or `x` is tied to nothing.
+    if let (Some(q), false) = (some_pat(f, p), v.s.starts_with("move ")) {
+        let through = matches!(f.cx.norm(f.inst_ty(f.tr.pat_ty(p)), f.env).peel_refs().kind(), ty::Adt(_, a) if a.types().next().is_some_and(|t| matches!(t.kind(), ty::Ref(_, _, m) if !m.is_mut())));
+        let mut nb = vec![];
+        bindings(q, &mut nb);
+        if through && !nb.is_empty() && some_pat(f, q).is_some() {
+            let n = f.t("some");
+            let mut c = vec![format!("{} is .Some({n})", v.at(5))];
+            c.extend(conds(f, q, &V::place(n)));
+            return c;
+        }
+    }
     let mut extra = vec![];
     let s = pat(f, p, &mut extra);
     let mut c = vec![format!("{} is {s}", v.at(5))];
@@ -703,7 +715,7 @@ fn chain_text<'tcx>(f: &mut Fx<'_, 'tcx>, x: E<'tcx>, tup: Option<&'tcx [hir::Ex
 pub fn let_else<'tcx>(f: &mut Fx<'_, 'tcx>, p: P<'tcx>, init: E<'tcx>, els: &'tcx hir::Block<'tcx>) {
     // `(Some(a), Some(b)) = (&x, &y)`: one part after the other, each read in place.
     if let (hir::PatKind::Tuple(ps, dots), ExprKind::Tup(xs)) = (p.kind, Fx::unblock(init).kind) {
-        if dots.as_opt_usize().is_none() && ps.len() == xs.len() && xs.iter().all(|x| f.ety(x).is_ref()) { for (p, x) in ps.iter().zip(xs) { let_else(f, p, x, els); } return; }
+        if dots.as_opt_usize().is_none() && ps.len() == xs.len() && xs.iter().all(|x| f.ety(x).is_ref() || matches!(strip(f, x).kind, ExprKind::Path(_) | ExprKind::Field(..))) { for (p, x) in ps.iter().zip(xs) { let_else(f, p, x, els); } return; }
     }
     let e = f.body(|f| f.block(els, Dst::Unit));
     let e = match e.rfind('\n').map_or(0, |i| i + 1) {

@@ -67,6 +67,7 @@ Pass `STUB=1` to `./rs2blood check` to automatically replace load-stage failing 
 | `RS2BLOOD_CRATES` | Comma-separated crate names or `prefix*` patterns to translate |
 | `RS2BLOOD_OURS` | Comma-separated workspace peer crate patterns treated as translated crates |
 | `RS2BLOOD_OUT` | Output `gen/` directory (when invoking `target/rs2blood` directly) |
+| `RS2BLOOD_ROW` | The effect row written for functions that do I/O (default: `std.sys.Host`); name one of your own that contains it when adopted modules need more |
 | `RS2BLOOD_TRACE=1` | Print internal translator panic traces |
 
 ## Repository layout
