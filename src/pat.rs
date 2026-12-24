@@ -399,6 +399,23 @@ pub fn is_text<'tcx>(f: &mut Fx<'_, 'tcx>, init: E<'tcx>, p: P<'tcx>) -> String 
     let mv = moves(f, &[p]) && v.place;
     let v = if mv { V::bin(format!("move {}", v.s), 5) } else { v };
     let c = conds(f, p, &v);
+    let mut bs = vec![];
+    bindings(p, &mut bs);
+    for (bid, bp) in bs {
+        if let PatKind::Binding(m, _, _, _) = bp.kind {
+            if (m.1.is_mut() || f.mutated.contains(&bid)) && !byref(f, bp) {
+                if let Some(loc) = f.locals.get(&bid) {
+                    if !loc.v.s.contains(['[', '.']) {
+                        let bt = f.cx.norm(f.tr.node_type(bid), f.env);
+                        if !bt.is_ref() {
+                            let rhs = if mv && !f.copy(bt) { format!("move {}", loc.v.s) } else { loc.v.s.clone() };
+                            f.then_pre.push(format!("let {} = {rhs}", loc.v.s));
+                        }
+                    }
+                }
+            }
+        }
+    }
     if c.is_empty() { "true".into() } else { c.join(" && ") }
 }
 
@@ -471,7 +488,11 @@ fn checkout<'tcx>(f: &mut Fx<'_, 'tcx>, place: &str, t: Ty<'tcx>, p: P<'tcx>, ds
 
 /// `Some(x)` over `place.as_mut()`: the payload has to step out before it can be written.
 fn as_mut<'tcx>(f: &Fx<'_, 'tcx>, init: E<'tcx>, p: P<'tcx>) -> bool {
-    crate::slot::opt_mut(f, init) && !std::ptr::eq(strip(f, init), Fx::unblock(init)) && { let mut b = vec![]; bindings(p, &mut b); b.iter().any(|(id, _)| f.mutated.contains(id)) }
+    let x = strip(f, init);
+    if matches!(f.ety(x).peel_refs().kind(), ty::Adt(_, a) if f.k(f.ety(x)) == K::Opt && a.types().next().is_some_and(|u| u.ref_mutability().is_some_and(|m| m.is_mut()))) {
+        return false;
+    }
+    crate::slot::opt_mut(f, init) && !std::ptr::eq(x, Fx::unblock(init)) && { let mut b = vec![]; bindings(p, &mut b); b.iter().any(|(id, _)| f.mutated.contains(id)) }
 }
 
 /// `if let Some(x) = &mut place { .. }` whose body writes `x`.

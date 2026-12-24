@@ -23,15 +23,15 @@ fn multi<'tcx>(f: &Fx<'_, 'tcx>, e: E<'tcx>) -> bool {
     match meth(f, e) { Some((k, r, _)) => matches!(k.as_str(), "Iterator::flat_map" | "Iterator::flatten" | "Iterator::chain") || (k.starts_with("Iterator::") || k == "IntoIterator::into_iter") && multi(f, r), None => false }
 }
 
-/// The other side of a `zip` as something to index.
-fn indexable<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, e: E<'tcx>) -> (String, Ty<'tcx>) {
+/// The other side of a `zip` as something to index (or pop when freshly materialized).
+fn indexable<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, e: E<'tcx>) -> (String, Ty<'tcx>, bool) {
     let x = Fx::unblock(e);
-    if let Some((m, r, _)) = meth(f, x) { if matches!(m.as_str(), "slice::iter" | "slice::iter_mut") { return (seq(f, r), elem(f, f.aty(r))); } }
-    if matches!(f.k(f.ety(x)), K::Vec | K::Slice | K::Array) && f.ety(x).is_ref() { return (seq(f, x), elem(f, f.ety(x))); }
+    if let Some((m, r, _)) = meth(f, x) { if matches!(m.as_str(), "slice::iter" | "slice::iter_mut") { return (seq(f, r), elem(f, f.aty(r)), false); } }
+    if matches!(f.k(f.ety(x)), K::Vec | K::Slice | K::Array) && f.ety(x).is_ref() { return (seq(f, x), elem(f, f.ety(x)), false); }
     let v = to_vec(f, x);
     let n = f.t("xs");
     f.emit(format!("let {n} = {v}"));
-    (n, f.cx.tcx.types.unit)
+    (n, f.cx.tcx.types.unit, true)
 }
 
 /// An owned element, ready for `push`.
@@ -196,15 +196,25 @@ pub fn each<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, e: E<'tcx>, rev: bool, k: Sink<'_, '
             })
         }
         "Iterator::zip" => {
-            let (s, et) = indexable(f, &args[0]);
-            let c = f.t("n");
-            f.emit(format!("let {c}: u64 = 0"));
-            each(f, r, rev, &mut |f, v| {
-                let i = f.t("i");
-                f.emit(format!("if {c} >= {s}.len() {{\nbreak\n}}\nlet {i} = {c}\n{c} += 1"));
-                let _ = et;
-                k(f, V { parts: vec![v, V::place(format!("{s}[{i}]"))], ..V::default() })
-            })
+            let (s, et, own_vec) = indexable(f, &args[0]);
+            if own_vec {
+                f.emit(format!("{s}.reverse()"));
+                each(f, r, rev, &mut |f, v| {
+                    let b = f.t("z");
+                    f.emit(format!("if {s}.is_empty() {{\nbreak\n}}\nlet {b} = rs.pop(mut {s})"));
+                    let _ = et;
+                    k(f, V { parts: vec![v, V::place(b)], ..V::default() })
+                })
+            } else {
+                let c = f.t("n");
+                f.emit(format!("let {c}: u64 = 0"));
+                each(f, r, rev, &mut |f, v| {
+                    let i = f.t("i");
+                    f.emit(format!("if {c} >= {s}.len() {{\nbreak\n}}\nlet {i} = {c}\n{c} += 1"));
+                    let _ = et;
+                    k(f, V { parts: vec![v, V::place(format!("{s}[{i}]"))], ..V::default() })
+                })
+            }
         }
         "Iterator::take" | "Iterator::skip" => {
             let take = m.ends_with("take");
@@ -523,11 +533,39 @@ fn source<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, e: E<'tcx>, rev: bool, k: Sink<'_, 'a,
     if rev { let n = f.t("xs"); f.emit(format!("let {n} = rs.Iter.rest({})", v.at(1))); let et = f.cx.iter_item(t.peel_refs()).map(|i| f.cx.norm(i, f.env)).unwrap_or(f.cx.tcx.types.unit); owned(f, &n, true, et, k); return; }
     if v.place { return by_next(f, e, k); }
     let n = f.t("it");
-    let ts = if f.k(t) == K::Iter && !t.is_ref() { format!(": {}", f.ty(t)) } else { String::new() };
+    let callee = f.cx.callee(f.tr, Fx::unblock(e)).filter(|d| f.cx.ours(*d));
+    let ts = if f.k(t) == K::Iter && !t.is_ref() && callee.is_none() { format!(": {}", f.ty(t)) } else { String::new() };
     f.emit(format!("let {n}{ts} = {}", v.at(1)));
     let l = f.next_label.take();
     let x = f.t("x");
-    f.in_loop(l, format!("while {n}.next() is .Some({x})"), |f| k(f, V::place(x)));
+    let gen_item = callee.and_then(|d| f.cx.iter_item(f.cx.fn_out(d)));
+    let inst_item = f.cx.iter_item(t.peel_refs()).map(|i| f.cx.norm(i, f.env));
+    f.in_loop(l, format!("while {n}.next() is .Some({x})"), |f| {
+        if let (Some(gi), Some(ii)) = (gen_item, inst_item) {
+            if let (ty::Ref(_, gp, _), ty::Ref(_, u, _)) = (gi.kind(), ii.kind()) {
+                if matches!(gp.kind(), ty::Param(_)) && f.copy(u) && !f.ty(u).starts_with("view ") {
+                    let y = f.t("v");
+                    f.emit(format!("let {y} = rs.own({x})"));
+                    return k(f, V::place(y));
+                }
+            }
+            if let (ty::Tuple(gs), ty::Tuple(is)) = (gi.kind(), ii.kind()) {
+                if gs.len() == is.len() && gs.iter().zip(is.iter()).any(|(g, i)| matches!((g.kind(), i.kind()), (ty::Ref(_, gp, _), ty::Ref(_, u, _)) if matches!(gp.kind(), ty::Param(_)) && f.copy(u) && !f.ty(u).starts_with("view "))) {
+                    let parts = gs.iter().zip(is.iter()).enumerate().map(|(idx, (g, i))| {
+                        let fld = format!("{x}.{idx}");
+                        if let (ty::Ref(_, gp, _), ty::Ref(_, u, _)) = (g.kind(), i.kind()) {
+                            if matches!(gp.kind(), ty::Param(_)) && f.copy(u) && !f.ty(u).starts_with("view ") {
+                                return V::atom(format!("rs.own({fld})"));
+                            }
+                        }
+                        V::place(fld)
+                    }).collect();
+                    return k(f, V { parts, ..V::default() });
+                }
+            }
+        }
+        k(f, V::place(x))
+    });
 }
 
 fn both_lit(fs: &[hir::ExprField<'_>]) -> bool { fs.iter().all(|x| matches!(x.expr.kind, ExprKind::Lit(_))) }

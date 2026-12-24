@@ -972,7 +972,8 @@ pub fn convert<'tcx>(f: &mut Fx<'_, 'tcx>, s: &str, from: Ty<'tcx>, to: Ty<'tcx>
                 let r = f.cx.tcx.impl_trait_ref(imp).skip_binder();
                 let a = f.cx.tcx.erase_and_anonymize_regions(r.args.types().nth(1).unwrap());
                 let same = f.cx.tcx.erase_and_anonymize_regions(r.self_ty()) == to || matches!((r.self_ty().kind(), to.kind()), (ty::Adt(a, _), ty::Adt(b, _)) if a == b);
-                if same && (a == from || a.peel_refs() == from.peel_refs()) {
+                let same_from = a == from || a.peel_refs() == from.peel_refs() || matches!((a.peel_refs().kind(), from.peel_refs().kind()), (ty::Adt(x, _), ty::Adt(y, _)) if x.did() == y.did());
+                if same && same_from {
                     let d = f.cx.tcx.associated_items(imp).in_definition_order().next().unwrap().def_id;
                     let cx_arg = if f.cx.needs_cx.borrow().contains(&d) { "mut cx, " } else { "" };
                     return format!("{}({cx_arg}{s})", f.cx.qual(d));
@@ -980,5 +981,8 @@ pub fn convert<'tcx>(f: &mut Fx<'_, 'tcx>, s: &str, from: Ty<'tcx>, to: Ty<'tcx>
             }
         }
     }
-    f.todo(format!("convert {} to {}", f.k_name(from), f.k_name(to)), e).s
+    let reason = format!("convert {} to {}", f.k_name(from), f.k_name(to));
+    f.cx.gap(&reason, e.span);
+    let ts = f.ty(to);
+    if !ts.is_empty() && ts != "()" && !ts.starts_with("view ") && !ts.starts_with('[') { format!("rt.todo<{ts}>({})", crate::lit::str_lit(&reason)) } else { format!("rt.todo({})", crate::lit::str_lit(&reason)) }
 }

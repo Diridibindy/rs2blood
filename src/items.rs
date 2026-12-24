@@ -143,7 +143,8 @@ pub fn needs(cx: &Cx<'_>, known_cx: &HashSet<String>, known_io: &HashSet<String>
                                                 if matches!(r.self_ty().kind(), ty::Adt(b, _) if b.did() == ta.did()) {
                                                     let a = self.cx.tcx.erase_and_anonymize_regions(r.args.types().nth(1).unwrap());
                                                     let fn_ft = self.cx.tcx.erase_and_anonymize_regions(ft);
-                                                    if a == fn_ft || a.peel_refs() == fn_ft.peel_refs() {
+                                                    let same_from = a == fn_ft || a.peel_refs() == fn_ft.peel_refs() || matches!((a.peel_refs().kind(), fn_ft.peel_refs().kind()), (ty::Adt(x, _), ty::Adt(y, _)) if x.did() == y.did());
+                                                    if same_from {
                                                         if let Some(fd) = self.cx.tcx.associated_items(imp).in_definition_order().next() { self.hit(fd.def_id); }
                                                         break;
                                                     }
