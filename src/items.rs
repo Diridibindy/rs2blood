@@ -96,7 +96,8 @@ pub fn needs(cx: &Cx<'_>, known_cx: &HashSet<String>, known_io: &HashSet<String>
         fn is_param(&self, g: &hir::Expr<'_>) -> bool {
             let ExprKind::Path(hir::QPath::Resolved(_, p)) = g.kind else { return matches!(g.kind, ExprKind::Path(_)) };
             let Res::Local(id) = p.res else { return true };
-            matches!(self.cx.tcx.parent_hir_node(id), hir::Node::Param(_))
+            // What a closure is given may come out of a value (`self.query.map(|q| q(x))`).
+            matches!(self.cx.tcx.parent_hir_node(id), hir::Node::Param(p) if !matches!(self.cx.tcx.parent_hir_node(p.hir_id), hir::Node::Expr(_)))
         }
         /// A stored function handed on as a closure is called inside one.
         fn passes(&mut self, d: DefId, args: Vec<&'tcx hir::Expr<'tcx>>) {
@@ -392,10 +393,7 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
         format!("impl{g} std.Show for {n}{args} {{\nfn show(x: Self, mut s: str) {{ s.push(\"{n}\") }}\n}}")
     }
 
-    fn manual_eq(&self, d: DefId) -> bool {
-        let tcx = self.cx.tcx;
-        tcx.lang_items().eq_trait().is_some_and(|t| tcx.all_impls(t).any(|i| matches!(tcx.impl_trait_ref(i).skip_binder().self_ty().kind(), ty::Adt(a, _) if a.did() == d)))
-    }
+    fn manual_eq(&self, d: DefId) -> bool { self.cx.has_eq(d) }
 
     fn fields(&self, d: DefId, v: &ty::VariantDef, args: ty::GenericArgs<'tcx>) -> Vec<(String, String)> {
         let env = ty::TypingEnv::non_body_analysis(self.cx.tcx, d);

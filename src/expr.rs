@@ -883,7 +883,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
             self.emit(format!("let {g} = cx.{ar}.at({}).clone()", v.s));
             return V::atom(format!("{g}.call(mut cx{sep}{})", ats.join(", ")));
         } } }
-        if let Some(u) = self.cx.callable(ct).or_else(|| (matches!(ct.kind(), ty::Dynamic(..)) && !v.s.starts_with('{') && v.s.contains(['.', '['])).then_some(ct)) { if self.cx.stored_fn(u, self.env).is_some() {
+        if let Some(u) = self.cx.callable(ct).or_else(|| (matches!(ct.kind(), ty::Dynamic(..)) && !v.s.starts_with('{') && (v.view || v.s.contains(['.', '[']))).then_some(ct)) { if self.cx.stored_fn(u, self.env).is_some() {
             let ats: Vec<String> = args.iter().enumerate().map(|(i, a)| crate::call::arg(self, a, sig.as_ref().and_then(|s| s.0.get(i).copied()), None)).collect();
             let g = self.t("g");
             self.emit(format!("let {g} = {}", crate::call::own(&v)));

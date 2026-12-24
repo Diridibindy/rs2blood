@@ -623,6 +623,8 @@ fn special<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, c: &Call<'tcx>, k: &str, unused: bool
             });
         }
         "Weak::ptr_eq" => { let (r, s) = match c.recv { Some(r) => (r, &args[0]), None => (&args[0], &args[1]) }; let (a, b) = (bare(f, r), bare(f, s)); return Some(V::bin(format!("{} == {}", a.at(6), b.at(6)), 5)); }
+        // Values have no address to compare: two that are equal in every field count as the same one.
+        "ptr::eq" if matches!(f.ety(crate::pat::strip(f, &args[0])).peel_refs().kind(), ty::Adt(d, _) if f.cx.has_eq(d.did())) && f.k(f.ety(crate::pat::strip(f, &args[0]))) != K::Rc => { let (a, b) = (bare(f, &args[0]), bare(f, &args[1])); return Some(V::bin(format!("{} == {}", a.at(6), b.at(6)), 5)); }
         "ptr::eq" if f.k(f.ety(crate::pat::strip(f, &args[0]))) == K::Rc || f.ty(f.ety(&args[0]).peel_refs()).ends_with("LuaTable") => { let (a, b) = (bare(f, &args[0]), bare(f, &args[1])); return Some(V::bin(format!("{} == {}", a.at(6), b.at(6)), 5)); }
         "PartialOrd::lt" | "PartialOrd::gt" | "PartialOrd::le" | "PartialOrd::ge" if f.ety(c.r()).peel_refs().is_numeric() => { let (a, b) = (f.op(c.r(), true), f.op(&args[0], true)); return Some(V::bin(format!("{} {} {}", a.at(6), match m { "lt" => "<", "gt" => ">", "le" => "<=", _ => ">=" }, b.at(6)), 5)); }
         "Option::transpose" => { let v = f.val(c.r(), false); return Some(V::atom(format!("rs.opt_transpose({v})"))); }

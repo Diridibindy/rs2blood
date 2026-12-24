@@ -120,6 +120,11 @@ impl<'tcx> Cx<'tcx> {
         Some((n, s))
     }
 
+    pub fn has_eq(&self, d: DefId) -> bool {
+        let tcx = self.tcx;
+        tcx.lang_items().eq_trait().is_some_and(|t| tcx.all_impls(t).any(|i| matches!(tcx.impl_trait_ref(i).skip_binder().self_ty().kind(), ty::Adt(a, _) if a.did() == d)))
+    }
+
     /// The function type behind a value one can call: `fn(..)`, `Box<dyn Fn(..)>` or `Rc<dyn Fn(..)>`.
     pub fn callable(&self, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
         let t = t.peel_refs();
