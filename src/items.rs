@@ -121,6 +121,38 @@ pub fn needs(cx: &Cx<'_>, known_cx: &HashSet<String>, known_io: &HashSet<String>
                             if recv.and_then(|r| self.tr.expr_ty_opt(r)).is_some_and(|rt| matches!(self.cx.kind(rt.peel_refs()), K::Rc | K::Weak)) {
                                 self.c = true;
                             }
+                        } else if k == "ToString::to_string" {
+                            let recv = match e.kind { ExprKind::MethodCall(_, r, ..) => Some(r), _ => args.first() };
+                            if let Some(ty::Adt(a, _)) = recv.and_then(|r| self.tr.expr_ty_opt(r)).map(|t| t.peel_refs().kind()) {
+                                if self.cx.ours(a.did()) { if let Some(fd) = self.cx.display_fmt(a.did()) { self.hit(fd); } }
+                            }
+                        } else if self.cx.raw_path(d).ends_with("::new_display") {
+                            if let Some(a0) = args.first().and_then(|a| self.tr.expr_ty_opt(a)) {
+                                if let ty::Adt(a, _) = a0.peel_refs().kind() {
+                                    if self.cx.ours(a.did()) { if let Some(fd) = self.cx.display_fmt(a.did()) { self.hit(fd); } }
+                                }
+                            }
+                        } else if k == "Into::into" {
+                            let recv = match e.kind { ExprKind::MethodCall(_, r, ..) => Some(r), _ => args.first() };
+                            if let (Some(ft), Some(tt)) = (recv.and_then(|r| self.tr.expr_ty_opt(r)), self.tr.expr_ty_opt(e)) {
+                                if let ty::Adt(ta, _) = tt.kind() {
+                                    if self.cx.ours(ta.did()) {
+                                        if let Some(tr) = self.cx.tcx.get_diagnostic_item(rustc_span::sym::From) {
+                                            for imp in self.cx.tcx.all_impls(tr).filter(|i| self.cx.ours(*i)) {
+                                                let r = self.cx.tcx.impl_trait_ref(imp).skip_binder();
+                                                if matches!(r.self_ty().kind(), ty::Adt(b, _) if b.did() == ta.did()) {
+                                                    let a = self.cx.tcx.erase_and_anonymize_regions(r.args.types().nth(1).unwrap());
+                                                    let fn_ft = self.cx.tcx.erase_and_anonymize_regions(ft);
+                                                    if a == fn_ft || a.peel_refs() == fn_ft.peel_refs() {
+                                                        if let Some(fd) = self.cx.tcx.associated_items(imp).in_definition_order().next() { self.hit(fd.def_id); }
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 },
@@ -854,7 +886,19 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
             *self.cx.cur_ns.borrow_mut() = own.clone();
             for i in &items { if tcx.def_kind(*i) == DefKind::AssocFn { let s = self.func(*i, None, false); self.push(&own, s); } }
             if tn == "Display" {
-                if let ty::Adt(a, _) = st.kind() { if self.text_done.insert(a.did()) { let n = self.cx.name(a.did()).1; let g = self.cx.generics(d); let ts = self.cx.ty(st, env); let cx = items.iter().any(|i| self.cx.needs_cx.borrow().contains(&i.to_def_id())); if cx { self.cx.gap("Display that needs the context", tcx.def_span(d)); } else { self.push(&own, format!("fn {n}.to_text{g}(me: {ts}) -> str {{\nlet s = \"\"\nme.fmt(mut s)\ns\n}}")); } } }
+                if let ty::Adt(a, _) = st.kind() {
+                    if self.text_done.insert(a.did()) {
+                        let n = self.cx.name(a.did()).1;
+                        let g = self.cx.generics(d);
+                        let ts = self.cx.ty(st, env);
+                        let need_cx = items.iter().any(|i| self.cx.needs_cx.borrow().contains(&i.to_def_id()));
+                        let need_io = items.iter().any(|i| self.cx.needs_io.borrow().contains(&i.to_def_id()));
+                        let cx_p = if need_cx { ", mut cx: rs.Cx" } else { "" };
+                        let cx_a = if need_cx { "mut cx, " } else { "" };
+                        let eff = if need_io { " needs { std.sys.Host }" } else { "" };
+                        self.push(&own, format!("fn {n}.to_text{g}(me: {ts}{cx_p}) -> str{eff} {{\nlet s = \"\"\nme.fmt({cx_a}mut s)\ns\n}}"));
+                    }
+                }
             }
             return;
         }

@@ -99,7 +99,7 @@ fn show<'tcx>(f: &mut Fx<'_, 'tcx>, v: &V, t: Ty<'tcx>, debug: bool, e: E<'tcx>)
         _ if matches!(f.k(t), K::Str | K::Args) => dbg(v.s.clone()),
         _ if f.k(t) == K::Box && f.ty(t) == "str" => dbg(v.s.clone()),
         ty::Dynamic(..) if f.ty(t) == "str" => dbg(v.s.clone()),
-        ty::Adt(a, _) if f.cx.ours(a.did()) => if debug { (format!("std.text.show({})", v.s), false) } else { (format!("{}.to_text()", v.post()), false) },
+        ty::Adt(a, _) if f.cx.ours(a.did()) => if debug { (format!("std.text.show({})", v.s), false) } else { (format!("{}.to_text({})", v.post(), if f.cx.display_needs_cx(a.did()) { "mut cx" } else { "" }), false) },
         _ if f.k(t) == K::IoError => (format!("rs.io_text({})", v.s), false),
         _ if f.k(t) == K::Guard || f.k(t) == K::Cell => { let ty::Adt(_, a) = t.kind() else { return (v.s.clone(), true) }; let u = a.types().last().unwrap(); show(f, v, u, debug, e) }
         ty::Param(_) => (format!("std.text.show({})", v.s), false),
@@ -152,7 +152,7 @@ fn text_of<'tcx>(f: &mut Fx<'_, 'tcx>, ps: Vec<Piece<'tcx>>) -> V {
                         c = format!("rs.pad({c}, {w}, {al}, {})", crate::lit::lit(&LitKind::Char(char::from_u32(fill).unwrap_or(' ')), f.cx.tcx.types.char, true));
                     }
                 }
-                if only && !raw { return V::atom(c); }
+                if only && !raw { return V::atom(if c == v.s && (v.view || v.place || f.aty(x).is_ref()) { format!("rs.own({c})") } else { c }); }
                 if c.contains('\n') { let n = f.t("part"); f.emit(format!("let {n}{} = {c}", if f.aty(x).is_ref() && f.k(t) == K::Str && (c.starts_with("match") || c.starts_with("if")) { ": view str" } else { "" })); c = n; }
                 let ident = c.chars().all(|c| c.is_alphanumeric() || c == '_') && !c.starts_with(|c: char| c.is_ascii_digit());
                 let _ = ident;

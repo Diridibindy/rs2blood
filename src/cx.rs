@@ -493,6 +493,23 @@ impl<'tcx> Cx<'tcx> {
         self.tcx.associated_items(imp).in_definition_order().find(|it| it.name().as_str() == "deref").map(|it| it.def_id)
     }
 
+    /// The `Display::fmt` impl for one of our ADTs, if it implements `Display`.
+    pub fn display_fmt(&self, adt: DefId) -> Option<DefId> {
+        let tr = self.tcx.get_diagnostic_item(rustc_span::sym::Display)?;
+        for imp in self.tcx.all_impls(tr) {
+            if let ty::Adt(b, _) = self.tcx.type_of(imp).skip_binder().kind() {
+                if b.did() == adt {
+                    return self.tcx.associated_items(imp).in_definition_order().next().map(|i| i.def_id);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn display_needs_cx(&self, adt: DefId) -> bool {
+        self.display_fmt(adt).is_some_and(|d| self.needs_cx.borrow().contains(&d))
+    }
+
     /// The field a `Deref` impl of ours only names, kept in `facts` for other crates.
     /// Prefixed with `@rc:` when the field is an `Rc`/`Arc` that must be dereferenced through its arena.
     pub fn deref_field(&self, t: Ty<'tcx>) -> Option<String> {

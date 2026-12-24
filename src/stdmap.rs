@@ -35,12 +35,12 @@ const TABLE: &[(&str, &str, &str)] = &[
     ("Duration::as_nanos", "$0.to_u64()", ""), ("Duration::as_micros", "($0 / 1000).to_u64()", ""), ("Duration::as_millis", "($0 / 1000000).to_u64()", ""), ("Duration::as_secs", "($0 / 1000000000).to_u64()", ""), ("Duration::as_secs_f64", "($0.to_f64() / 1000000000.0)", ""), ("Duration::as_secs_f32", "($0.to_f64() / 1000000000.0).to_f32()", ""), ("Duration::subsec_nanos", "($0 % 1000000000).to_u32()", ""), ("Duration::subsec_millis", "($0 / 1000000 % 1000).to_u32()", ""), ("thread::sleep", "rs.sleep($1)", "i"),
     ("fs::read_dir", "rs.fs_read_dir($1)", "i"), ("Path::read_dir", "rs.fs_read_dir($0)", "i"), ("fs::metadata", "rs.fs_metadata($1)", "i"), ("Path::metadata", "rs.fs_metadata($0)", "i"), ("DirEntry::path", "$0.path.clone()", ""), ("DirEntry::file_name", "$0.name.clone()", ""), ("DirEntry::file_type", "Result<std.sys.FileKind, std.sys.IoError>.Ok($0.kind)", ""), ("DirEntry::metadata", "rs.fs_metadata($0.path)", "i"),
     ("FileType::is_dir", "($0 is .Dir)", ""), ("FileType::is_file", "($0 is .File)", ""), ("FileType::is_symlink", "($0 is .Symlink)", ""), ("Metadata::is_dir", "($0.kind is .Dir)", ""), ("Metadata::is_file", "($0.kind is .File)", ""), ("Metadata::len", "$0.len", ""), ("Metadata::modified", "Result<i64, std.sys.IoError>.Ok($0.modified)", ""),
-    ("Weak::new", "rt.Handle.dangling()", ""), ("Error::new", "rs.io_error($1, $2)", ""),
-    ("hint::black_box", "$1", ""), ("ptr::read_volatile", "$1", ""), ("Arguments::from_str", "rs.own($1)", ""), ("Error::other", "rs.io_error($1)", ""), ("Error::kind", "$0.kind", ""), ("io::Error::kind", "$0.kind", ""),
+    ("Weak::new", "rt.Handle.dangling()", ""),
+    ("hint::black_box", "$1", ""), ("ptr::read_volatile", "$1", ""), ("Arguments::from_str", "rs.own($1)", ""), ("Error::kind", "$0.kind", ""), ("io::Error::kind", "$0.kind", ""),
 ];
 
 /// Calls that answer their own receiver once borrows are gone.
-const SAME: &[&str] = &["str::as_str", "str::as_ref", "str::as_mut_str", "Path::as_path", "Path::display", "Path::to_string_lossy", "Path::as_os_str", "Path::as_mut_os_str", "str::to_string_lossy", "Vec::as_slice", "Vec::as_mut_slice", "array::as_slice", "array::each_ref", "AsRef::as_ref", "AsMut::as_mut", "Borrow::borrow", "Deref::deref", "DerefMut::deref_mut", "Option::as_deref", "Option::as_deref_mut", "Option::as_ref", "Option::as_mut", "Result::as_ref", "Result::as_mut", "Cow::as_ref", "Rc::as_ref", "Arc::as_ref", "Box::as_ref", "Box::as_mut", "Path::as_ref", "Path::new", "Box::leak", "convert::identity", "Cell::into_inner", "RefCell::into_inner", "RefCell::get_mut", "Cell::get_mut", "Mutex::get_mut", "Mutex::into_inner", "PoisonError::into_inner", "Cell::new", "RefCell::new", "Mutex::new", "RwLock::new", "Cell::get", "RefCell::borrow", "RefCell::borrow_mut", "Mutex::lock", "RwLock::read", "RwLock::write", "str::into_string", "str::into_boxed_str", "slice::into_vec", "Vec::into_boxed_slice", "str::into_os_string", "Path::into_os_string", "Path::into_path_buf", "Path::to_str", "str::to_str", "AsDisplay::as_display", "AsDynError::as_dyn_error", "SystemTimeError::duration", "Rc::downgrade", "Arc::downgrade", "DirEntry::file_type_", "str::into_owned", "Ref::map"];
+const SAME: &[&str] = &["str::as_str", "str::as_ref", "str::as_mut_str", "Path::as_path", "Path::display", "Path::to_string_lossy", "Path::as_os_str", "Path::as_mut_os_str", "str::to_string_lossy", "Vec::as_slice", "Vec::as_mut_slice", "array::as_slice", "array::each_ref", "AsRef::as_ref", "AsMut::as_mut", "Borrow::borrow", "Deref::deref", "DerefMut::deref_mut", "Option::as_deref", "Option::as_deref_mut", "Option::as_ref", "Option::as_mut", "Result::as_ref", "Result::as_mut", "Cow::as_ref", "Rc::as_ref", "Arc::as_ref", "Box::as_ref", "Box::as_mut", "Path::as_ref", "Path::new", "Box::leak", "convert::identity", "Cell::into_inner", "RefCell::into_inner", "RefCell::get_mut", "Cell::get_mut", "Mutex::get_mut", "Mutex::into_inner", "PoisonError::into_inner", "Cell::new", "RefCell::new", "Mutex::new", "RwLock::new", "Cell::get", "RefCell::borrow", "RefCell::borrow_mut", "Mutex::lock", "RwLock::read", "RwLock::write", "str::into_string", "str::into_boxed_str", "slice::into_vec", "Vec::into_boxed_slice", "str::into_os_string", "Path::into_os_string", "Path::into_path_buf", "Path::to_str", "str::to_str", "AsDisplay::as_display", "AsDynError::as_dyn_error", "SystemTimeError::duration", "Rc::downgrade", "Arc::downgrade", "DirEntry::file_type_", "str::into_owned"];
 
 fn canon(k: &str) -> String {
     let (a, b) = k.split_once("::").unwrap_or(("", k));
@@ -383,7 +383,7 @@ fn special<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, c: &Call<'tcx>, k: &str, unused: bool
                 _ if matches!(f.k(xt), K::Str | K::Args) || f.ty(xt) == "str" => V::atom(crate::call::own_str(&v)),
                 ty::Param(_) => V::atom(format!("std.text.show({})", v.s)),
                 _ if f.k(xt) == K::IoError => V::atom(format!("rs.io_text({})", v.s)),
-                ty::Adt(a, _) if f.cx.ours(a.did()) => V::atom(format!("{}.to_text()", v.post())),
+                ty::Adt(a, _) if f.cx.ours(a.did()) => V::atom(format!("{}.to_text({})", v.post(), if f.cx.display_needs_cx(a.did()) { "mut cx" } else { "" })),
                 _ => return None,
             });
         }
@@ -625,6 +625,20 @@ fn special<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, c: &Call<'tcx>, k: &str, unused: bool
             let ts = f.ty(t);
             return Some(V::atom(format!("{ts}.Ok({v})")));
         }
+        "Ref::map" | "RefMut::map" if args.len() >= 2 => {
+            let x = crate::pat::strip(f, &args[0]);
+            let v = f.ex(x, false);
+            return Some(crate::call::call_fn(f, &args[1], vec![v]));
+        }
+        "Error::new" if args.len() >= 2 && f.k(t) == K::IoError => {
+            let a0 = c.arg(f, 0);
+            let a1 = f.op(&args[1], true);
+            return Some(V::atom(format!("rs.io_error({}, {})", a0.s, a1.s)));
+        }
+        "Error::other" if !args.is_empty() && f.k(t) == K::IoError => {
+            let a0 = f.op(&args[0], true);
+            return Some(V::atom(format!("rs.io_error(.Other, {})", a0.s)));
+        }
         "Rc::strong_count" | "Arc::strong_count" => { let v = bare(f, &args[0]); let a = f.cx.arena(f.ety(crate::pat::strip(f, &args[0])), f.env); return Some(V::atom(format!("cx.{a}.strong_count({})", v.s))); }
         "Rc::clone" | "Arc::clone" => { let v = bare(f, &args[0]); return Some(v); }
         "Rc::ptr_eq" | "Arc::ptr_eq" => { let (a, b) = (bare(f, &args[0]), bare(f, &args[1])); return Some(V::bin(format!("{} == {}", a.at(6), b.at(6)), 5)); }
@@ -750,6 +764,13 @@ fn option<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, c: &Call<'tcx>, m: &str, t: Ty<'tcx>, 
             if guard { return Some(f.ex(r, true)); }
             let msg = if m == "expect" { crate::call::arg_ref(f, a.unwrap()) } else { "\"called `Option::unwrap()` on a `None` value\"".into() };
             let ts = f.ty(t);
+            if ts.starts_with("view ") && !ts.starts_with("view [") && !crate::slot::slot_probe(f, r) {
+                let x = crate::pat::strip(f, r);
+                let v = f.op(x, false);
+                let rt = f.ty(f.ety(x));
+                let helper = if rt.starts_with("Option<view ") || rt.starts_with("view Option<view ") { "rs.expect_view" } else { "rs.expect_ref" };
+                return Some(V::atom(format!("{helper}({}, {msg})", v.s)).viewed());
+            }
             let p_ty = if !ts.is_empty() && ts != "()" && !ts.starts_with("view ") { format!("<{ts}>") } else { String::new() };
             opt(f, r, None, |f, v| mv(f, v, pt), |_| V::atom(format!("rt.panic{p_ty}({msg})")))
         }
@@ -812,7 +833,11 @@ fn result<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, c: &Call<'tcx>, m: &str, t: Ty<'tcx>) 
             let p_ty = if !ts.is_empty() && ts != "()" && !ts.starts_with("view ") { format!("<{ts}>") } else { String::new() };
             res(f, r, None, |f, v| mv(f, v, pt), |f, e| { let _ = f; let _ = e; V::atom(format!("rt.panic{p_ty}({})", msg.unwrap_or("\"called `Result::unwrap()` on an `Err` value\"".into()))) })
         }
-        "unwrap_err" | "expect_err" => res(f, r, None, |_, _| V::atom("rt.panic(\"expected an error\")"), |f, e| mv(f, e, et)),
+        "unwrap_err" | "expect_err" => {
+            let ts = f.ty(t);
+            let p_ty = if !ts.is_empty() && ts != "()" && !ts.starts_with("view ") { format!("<{ts}>") } else { String::new() };
+            res(f, r, None, |_, _| V::atom(format!("rt.panic{p_ty}(\"expected an error\")")), |f, e| mv(f, e, et))
+        }
         "ok" => { let opfx = opt_prefix(f, t, c.typed); let (v, _) = scrut(f, r); if v.s.starts_with("rs.parse") { V::atom(format!("{}.ok()", v.s)) } else { res(f, r, None, |f, v| { let v = mv(f, v, pt); some_of_t(&opfx, v) }, |_, _| V::atom(format!("{opfx}.None"))) } }
         "err" => { let opfx = opt_prefix(f, t, c.typed); res(f, r, None, |_, _| V::atom(format!("{opfx}.None")), |f, e| { let e = mv(f, e, et); some_of_t(&opfx, e) }) }
         "map" => { let fun = a?; res(f, r, Some(fun), |f, v| { let x = crate::call::call_fn(f, fun, vec![v]); V::atom(format!(".Ok({})", x.s)) }, |f, e| { let e = mv(f, e, et); V::atom(format!(".Err({})", e.s)) }) }
@@ -924,7 +949,7 @@ pub fn convert<'tcx>(f: &mut Fx<'_, 'tcx>, s: &str, from: Ty<'tcx>, to: Ty<'tcx>
         let from = from.peel_refs();
         let b = V::bin(s, if s.contains(' ') { 0 } else { 100 });
         if f.k(from) == K::Str { return format!("rs.any({})", crate::call::own_str(&b)); }
-        if let ty::Adt(a, _) = from.kind() { if f.cx.ours(a.did()) { return format!("rs.any({}.to_text())", s.trim_start_matches("move ")); } }
+        if let ty::Adt(a, _) = from.kind() { if f.cx.ours(a.did()) { return format!("rs.any({}.to_text({}))", s.trim_start_matches("move "), if f.cx.display_needs_cx(a.did()) { "mut cx" } else { "" }); } }
         if f.k(from) == K::IoError { return format!("rs.any(rs.io_text({}))", s.trim_start_matches("move ")); }
         let r = f.cx.gap(format!("text of a {from}"), e.span);
         return format!("rs.any({})", crate::lit::str_lit(&r));
@@ -932,7 +957,7 @@ pub fn convert<'tcx>(f: &mut Fx<'_, 'tcx>, s: &str, from: Ty<'tcx>, to: Ty<'tcx>
     if f.ty(to) == "str" {
         if from.is_char() { return format!("rs.char_text({s})"); }
         if matches!(f.k(from), K::Str) || f.ty(from) == "str" { if !from.is_ref() || s.starts_with('"') { return s.to_string(); } return crate::call::own(&V::bin(s, if s.contains(' ') { 0 } else { 100 })); }
-        if let ty::Adt(a, _) = from.kind() { if f.cx.ours(a.did()) { return format!("{}.to_text()", s.trim_start_matches("move ")); } }
+        if let ty::Adt(a, _) = from.kind() { if f.cx.ours(a.did()) { return format!("{}.to_text({})", s.trim_start_matches("move "), if f.cx.display_needs_cx(a.did()) { "mut cx" } else { "" }); } }
         if f.k(from) == K::IoError { return format!("rs.io_text({})", s.trim_start_matches("move ")); }
     }
     if (from.is_integral() || from.is_bool() || from.is_char() || from.is_floating_point()) && (to.is_numeric() || to.is_char()) { return crate::expr::cast(&V::bin(s, if s.contains(' ') { 0 } else { 100 }), from, to).s; }

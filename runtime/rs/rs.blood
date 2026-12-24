@@ -4,6 +4,8 @@ namespace rs
 pub fn rs.index(i: u64, n: u64) -> Option<u64> { if i < n { .Some(i) } else { .None } }
 pub fn rs.some<T>(move o: Option<T>) -> T { match move o { .Some(v) => v, .None => rt.panic("unwrap on None") } }
 pub fn rs.once<T>(o: Option<T>) -> view T { match o { .Some(v) => v, .None => { let _ = rt.panic<i32>("used before init"); rs.once(o) } } }
+pub fn rs.expect_view<T>(o: Option<view T>, msg: view str) -> view T { match o { .Some(v) => v, .None => { let _ = rt.panic<i32>(rs.own(msg)); rs.expect_view(o, msg) } } }
+pub fn rs.expect_ref<T>(o: Option<T>, msg: view str) -> view T { match o { .Some(v) => v, .None => { let _ = rt.panic<i32>(rs.own(msg)); rs.expect_ref(o, msg) } } }
 pub fn rs.own<T: std.Clone>(x: view T) -> T { x.to_owned() }
 pub fn rs.asr<T>(o: Option<T>) -> Option<view T> { match o { .Some(v) => .Some(v), .None => .None } }
 pub fn rs.copied<T: std.Copy>(o: Option<view T>) -> Option<T> { match o { .Some(v) => .Some(v.to_owned()), .None => .None } }

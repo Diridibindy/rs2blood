@@ -43,7 +43,7 @@ pub fn slice_of(v: &V, t: Ty<'_>) -> Option<String> {
     let i = crate::expr::open(&v.s);
     let (b, ix) = (&v.s[..i], &v.s[i + 1..v.s.len() - 1]);
     if ix.contains("..") { return None; }
-    Some(if v.seq == 2 { format!("{b}[{ix}..{ix} + 1]") } else { format!("{b}.slice_mut({ix}, {ix} + 1)") })
+    Some(if v.seq == 1 { format!("{b}.slice_mut({ix}, {ix} + 1)") } else { format!("{b}[{ix}..{ix} + 1]") })
 }
 
 /// A borrowed item has to say so before a container takes it.
@@ -520,7 +520,7 @@ fn source<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, e: E<'tcx>, rev: bool, k: Sink<'_, 'a,
     f.raw_iter = true;
     let v = f.ex(e, false);
     f.raw_iter = false;
-    if rev { let n = f.t("xs"); f.emit(format!("let {n} = rs.Iter.rest({})", v.at(1))); let l = f.next_label.take(); let i = f.t("i"); f.in_loop(l, format!("for {i} in 0..{n}.len()"), |f| k(f, V::place(format!("{n}[{n}.len() - 1 - {i}]")))); return; }
+    if rev { let n = f.t("xs"); f.emit(format!("let {n} = rs.Iter.rest({})", v.at(1))); let et = f.cx.iter_item(t.peel_refs()).map(|i| f.cx.norm(i, f.env)).unwrap_or(f.cx.tcx.types.unit); owned(f, &n, true, et, k); return; }
     if v.place { return by_next(f, e, k); }
     let n = f.t("it");
     let ts = if f.k(t) == K::Iter && !t.is_ref() { format!(": {}", f.ty(t)) } else { String::new() };

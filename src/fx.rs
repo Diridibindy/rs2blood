@@ -234,6 +234,14 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         let t = self.ety(e);
         if let Some(v) = crate::macros::expr(self, e, dst != Dst::Unit) {
             if dst == Dst::Ret && !t.is_never() { return self.finish(v, t, e); }
+            if dst == Dst::Ret && t.is_never() && v.s.starts_with("rt.panic(") {
+                if self.ret_ty.is_unit() || self.ret_ty.is_never() || matches!(self.ret, Ret::Fmt | Ret::Me) {
+                    self.emit(v.s.replacen("rt.panic(", "rt.panic<()>(", 1));
+                } else {
+                    self.emit(format!("return {}", v.s));
+                }
+                return;
+            }
             if !v.s.is_empty() && !(v.s == "()" ) { self.emit(v.s); }
             return;
         }

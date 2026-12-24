@@ -541,7 +541,7 @@ pub fn match_text<'tcx>(f: &mut Fx<'_, 'tcx>, s: E<'tcx>, arms: &'tcx [hir::Arm<
     }
     let t = f.ety(x);
     let tup = if let ExprKind::Tup(es) = x.kind { Some(es) } else { None };
-    let chain = arms.iter().any(|a| a.guard.is_some_and(|g| busy(f, g))) || arms.iter().any(|a| has_slice(a.pat)) || tup.is_some_and(|es| es.iter().any(|e| { let e = strip(f, e); let t = f.ety(e); !f.copy(t) && !t.is_ref() || f.k(t) != K::Str && !f.copy(t) }));
+    let chain = arms.iter().any(|a| a.guard.is_some_and(|g| busy(f, g))) || arms.iter().any(|a| has_slice(a.pat)) || t.peel_refs().is_floating_point() || tup.is_some_and(|es| es.iter().any(|e| { let e = strip(f, e); let t = f.ety(e); !f.copy(t) && !t.is_ref() || f.k(t) != K::Str && !f.copy(t) }));
     if chain { return chain_text(f, x, tup, arms, dst); }
     let v = f.ex(x, false);
     let mut v = crate::stdmap::named(f, v, t);

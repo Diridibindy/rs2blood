@@ -108,7 +108,11 @@ pub fn path_text(f: &Fx<'_, '_>, q: &QPath<'_>, id: HirId) -> String {
                 ("consts", _) => { let w = if f.cx.raw_path(d).contains("f64") { "F64" } else { "F32" }; format!("rs.{w}_{b}") }
                 ("u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" | "f32" | "f64", "MAX" | "MIN" | "BITS") => match b { "MAX" => format!("std.{a}.MAX"), "MIN" if a.starts_with('u') => format!("0{a}"), "MIN" => format!("std.{a}.MIN"), _ => format!("{}u32", a[1..].to_string()) },
                 _ if f.cx.raw_path(d).contains("glam") && glam_const(f, a, b).is_some() => glam_const(f, a, b).unwrap(),
-                _ => { f.cx.gap(format!("std const {k}"), q.span()); format!("rt.todo(\"{k}\")") }
+                _ => {
+                    f.cx.gap(format!("std const {k}"), q.span());
+                    let ts = f.ty(f.tr.node_type(id));
+                    if !ts.is_empty() && ts != "()" && !ts.starts_with("view ") && !ts.starts_with('[') { format!("rt.todo<{ts}>(\"{k}\")") } else { format!("rt.todo(\"{k}\")") }
+                }
             }
         }
         Res::Def(DefKind::Static { .. }, d) => static_text(f, d),
@@ -802,7 +806,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
             let n = field(x.ident.as_str());
             let s = self.nested(|f| V::bin(f.stored(x.expr, true), 1)).s;
             let copied = a.all_fields().any(|f| f.name == x.ident.name && self.cx.static_field(f.did).is_some_and(|t| !self.cx.is_copy(t, self.env)));
-            let s = if copied && !s.ends_with(".to_owned()") { V::bin(s, 1).at(20) + ".to_owned()" } else { s };
+            let s = if copied && !s.ends_with(".to_owned()") && !s.starts_with("rs.own(") && !s.starts_with("move ") && !s.starts_with('"') { format!("rs.own({s})") } else { s };
             out.push(if s == n { n } else { format!("{n}: {s}") });
         }
         if let hir::StructTailExpr::Base(b) = tail { let s = self.val(b, true); out.push(format!("..{s}")); }
@@ -897,6 +901,8 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         let view = self.ty(self.ety(e)).starts_with("view ") && !self.cx.gives_text(d) && !self.cx.gives_own(d);
         // A generic `Option<&T>` answers `Option<view T>` even when this `T` is `Copy`.
         if let (ty::Adt(_, a), ty::Adt(_, g)) = (self.ety(e).kind(), out.kind()) { if self.cx.kind(out) == K::Opt { if let (ty::Ref(_, u, _), ty::Ref(_, gu, _)) = (a.types().nth(0).unwrap().kind(), g.types().nth(0).unwrap().kind()) { if self.copy(u) && !self.ty(u).starts_with("view ") && matches!(gu.kind(), ty::Param(_)) { return V::atom(format!("rs.copied({s})")); } } } }
+        // A generic `&T` answers `view T` even when this `T` is `Copy`.
+        if let (ty::Ref(_, u, _), ty::Ref(_, gu, _)) = (self.ety(e).kind(), out.kind()) { if self.copy(u) && !self.ty(u).starts_with("view ") && matches!(gu.kind(), ty::Param(_)) { return V::atom(format!("rs.own({s})")); } }
         V { view, ..V::atom(s) }
     }
 
@@ -921,7 +927,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
                 let tn = self.cx.tcx.item_name(tr).to_string();
                 match tn.as_str() {
                     "Clone" => { let v = self.ex(crate::pat::strip(self, r), false); return V::atom(crate::call::own(&v)); }
-                    "ToString" => { let v = self.ex(crate::pat::strip(self, r), false); return V::atom(format!("{}.to_text()", v.post())); }
+                    "ToString" => { let v = self.ex(crate::pat::strip(self, r), false); return V::atom(format!("{}.to_text({})", v.post(), if self.cx.display_needs_cx(a.did()) { "mut cx" } else { "" })); }
                     "Into" | "TryInto" | "ToOwned" | "Borrow" | "PartialEq" | "PartialOrd" | "Ord" | "Hash" | "Any" => {}
                     _ => {
                         let v = self.ex(crate::pat::strip(self, r), false);
