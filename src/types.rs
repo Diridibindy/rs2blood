@@ -474,6 +474,8 @@ impl<'tcx> Cx<'tcx> {
         let mut all: Vec<&ty::GenericParamDef> = vec![];
         if let Some(p) = g.parent { all.extend(tcx.generics_of(p).own_params.iter()); }
         all.extend(g.own_params.iter());
+        // A trait whose methods take the context would join the context's own type family, which may hold no traits.
+        let header = matches!(tcx.def_kind(d), rustc_hir::def::DefKind::Struct | rustc_hir::def::DefKind::Enum);
         for p in all {
             if p.name.as_str() == "Self" || !matches!(p.kind, ty::GenericParamDefKind::Type { .. }) { continue; }
             let t = Ty::new_param(tcx, p.index, p.name);
@@ -481,7 +483,7 @@ impl<'tcx> Cx<'tcx> {
             let mut bs: Vec<String> = if matches!(tcx.def_kind(d), rustc_hir::def::DefKind::Fn | rustc_hir::def::DefKind::AssocFn | rustc_hir::def::DefKind::Impl { .. }) { vec!["std.Storable".into()] } else { vec![] };
             for c in self.clauses(d) {
                 if let ty::ClauseKind::Trait(b) = c.kind().skip_binder() {
-                    if b.self_ty() != t || self.absent(b.def_id()) { continue; }
+                    if b.self_ty() != t || self.absent(b.def_id()) || header && self.ours(b.def_id()) { continue; }
                     let n = tcx.item_name(b.def_id());
                     let s = if self.ours(b.def_id()) { self.trait_text(b.trait_ref, ty::TypingEnv::non_body_analysis(tcx, d)) } else { match n.as_str() {
                         "Clone" => "std.Clone".into(), "Copy" => "std.Copy".into(), "PartialEq" | "Eq" => "Eq".into(), "Hash" => "Hash".into(),
