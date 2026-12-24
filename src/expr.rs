@@ -1013,7 +1013,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
                     return V { seq: sl.seq, ..V::place(sl.place) };
                 } }
             }
-            if let Some(sl) = if inline.is_none() { crate::slot::slot(self, inner) } else { None } {
+            if let Some(sl) = if inline.is_none() { crate::slot::slot(self, inner).or_else(|| crate::slot::lent_payload(self, inner)) } else { None } {
                 let x = match sl.test { crate::pat::Test::Bool(b) => { let r = self.body(|f| f.exit(0, "return .None".into())); format!("if !({b}) {{\n{r}\n}}") }, crate::pat::Test::Some(x, i) if self.restores.is_empty() => format!("let {i} = {}?", V::bin(x, 0).post()), crate::pat::Test::Some(x, i) => { let r = self.body(|f| f.exit(0, "return .None".into())); format!("let .Some({i}) = {x} else {{\n{r}\n}}") } };
                 self.emit(x);
                 self.lines.extend(sl.pre);

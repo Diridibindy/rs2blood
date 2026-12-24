@@ -454,6 +454,15 @@ pub fn module_variant(ns: &str) -> String {
     ns.split_once('.').map_or(ns, |x| x.1).split(['.', '_']).map(|w| { let mut c = w.chars(); c.next().map(|a| a.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() }).collect()
 }
 
+/// `Rc::as_ref` as a function: what the handle leads to.
+fn rc_as_ref<'tcx>(f: &mut Fx<'_, 'tcx>, x: E<'tcx>, k: &str, args: &[V]) -> Option<V> {
+    if k != "AsRef::as_ref" && k != "Deref::deref" && k != "Rc::as_ref" && k != "Arc::as_ref" { return None; }
+    let a = f.tr.node_args(x.hir_id);
+    let t = f.cx.norm(f.inst_ty(a.types().next()?), f.env);
+    if f.k(t) != K::Rc { return None; }
+    Some(f.deref(args.first()?.clone(), t, x))
+}
+
 /// A function's name as a value of the enum of its type: a variant whose code calls it.
 pub fn lift_fn<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>, d: DefId, to: (String, String)) -> V {
     let key = to.0[4..].to_string();
@@ -681,6 +690,7 @@ pub fn call_fn<'tcx>(f: &mut Fx<'_, 'tcx>, func: E<'tcx>, args: Vec<V>) -> V {
                     _ => {}
                 }
                 if matches!(k.as_str(), "From::from" | "Into::into") && args.len() == 1 && matches!(f.k(own), K::Str | K::Vec) && f.ety(x).fn_sig(f.cx.tcx).skip_binder().inputs()[0].is_ref() { return V::atom(format!("rs.own({})", args[0].s)); }
+                if let Some(v) = rc_as_ref(f, x, &k, &args) { return v; }
                 if let Some(v) = crate::stdmap::by_value(f, &k, &args) { return v; }
                 return f.todo(format!("std function as value: {k}"), func);
             }

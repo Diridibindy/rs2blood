@@ -121,6 +121,26 @@ pub fn slot<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>) -> Option<Slot> {
     })
 }
 
+/// `opt.as_mut()` or `opt.as_deref_mut()` where the payload is wanted at once: the payload leaves the option
+/// and returns to it when the loan ends.
+pub fn lent_payload<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>) -> Option<Slot> {
+    let (n, r, _) = method(f, Fx::unblock(e))?;
+    if n != "Option::as_mut" && n != "Option::as_deref_mut" { return None; }
+    let t = f.ety(strip(f, r)).peel_refs();
+    let (ty::Adt(_, a), true) = (t.kind(), f.k(t) == K::Opt) else { return None };
+    let u = a.types().next()?;
+    if u.is_ref() || slot_probe(f, r) { return None; }
+    let ts = f.ty(u);
+    let deref = n == "Option::as_deref_mut";
+    let boxed = f.k(u) == K::Box && ts.starts_with("Vec<");
+    if deref && !boxed && f.k(u) != K::Str && f.k(u) != K::Vec { return None; }
+    let p = base(f, r);
+    let l = f.t("lent");
+    f.emit(format!("let {l}: Vec<{ts}> = rs.opt_vec(std.mem.replace(mut {p}, .None))"));
+    f.opened(l.clone(), format!("if {l}.len() > 0 {{\n{p} = .Some(rs.pop(mut {l}))\n}}"));
+    Some(Slot { test: Test::Bool(format!("{l}.len() > 0")), pre: vec![], place: if deref && boxed { format!("{l}[0][0]") } else { format!("{l}[0]") }, seq: 1 })
+}
+
 /// The receiver as a place that can be named again.
 pub fn base<'tcx>(f: &mut Fx<'_, 'tcx>, r: E<'tcx>) -> String {
     let r = strip(f, r);
@@ -151,6 +171,11 @@ pub fn place_v<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>) -> Option<V> {
             let sl = slot(f, r)?;
             if let Test::Some(x, i) = sl.test { f.emit(format!("let {i} = rs.some({x})")); }
             f.lines.extend(sl.pre);
+            Some(V { seq: sl.seq, ..V::place(sl.place) })
+        }
+        "Option::unwrap" | "Option::expect" => {
+            let sl = lent_payload(f, r)?;
+            if let Test::Bool(b) = &sl.test { f.emit(format!("if !({b}) {{\nrt.panic<()>(\"unwrap on None\")\n}}")); }
             Some(V { seq: sl.seq, ..V::place(sl.place) })
         }
         "Entry::or_insert" | "Entry::or_insert_with" | "Entry::or_default" => {
