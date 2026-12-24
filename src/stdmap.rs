@@ -176,7 +176,7 @@ fn payload<'tcx>(t: Ty<'tcx>, i: usize) -> Option<Ty<'tcx>> { if let ty::Adt(_, 
 fn pname<'tcx>(f: &mut Fx<'_, 'tcx>, c: Option<E<'tcx>>, base: &str) -> String {
     if let Some(ExprKind::Closure(c)) = c.map(|c| Fx::unblock(c).kind) {
         let b = f.cx.tcx.hir_body(c.body);
-        if let Some(p) = b.params.first() { let mut p = p.pat; while let hir::PatKind::Ref(q, ..) = p.kind { p = q; } if let hir::PatKind::Binding(_, _, n, None) = p.kind { return crate::cx::kw(n.as_str()); } }
+        if let Some(p) = b.params.first() { let mut p = p.pat; while let hir::PatKind::Ref(q, ..) = p.kind { p = q; } if let hir::PatKind::Binding(_, _, n, None) = p.kind { return f.cx.var_name(n.as_str()); } }
     }
     f.t(base)
 }

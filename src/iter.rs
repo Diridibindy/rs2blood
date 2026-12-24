@@ -616,12 +616,12 @@ pub fn for_loop<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, s: E<'tcx>, arms: &'tcx [hir::Ar
     let Some(ExprKind::Match(_, [_, some], _)) = inner.map(|e| e.kind) else { let v = f.todo("for shape", e); f.emit(v.s); return };
     let pat = match some.pat.kind { PatKind::TupleStruct(_, [p], _) => p, PatKind::Struct(_, [p], _) => p.pat, _ => { let v = f.todo("for shape", e); f.emit(v.s); return } };
     let body = some.body;
-    f.hint = match pat.kind { PatKind::Binding(_, _, n, None) => Some(crate::cx::kw(n.as_str())), PatKind::Ref(hir::Pat { kind: PatKind::Binding(_, _, n, None), .. }, ..) => Some(crate::cx::kw(n.as_str())), _ => None };
+    f.hint = match pat.kind { PatKind::Binding(_, _, n, None) => Some(f.cx.var_name(n.as_str())), PatKind::Ref(hir::Pat { kind: PatKind::Binding(_, _, n, None), .. }, ..) => Some(f.cx.var_name(n.as_str())), _ => None };
     f.next_label = Some(arms[0].body.hir_id);
     let k: Sink<'_, 'a, 'tcx> = &mut |f, v| {
         let simple = matches!(pat.kind, PatKind::Binding(..) | PatKind::Ref(..) | PatKind::Wild);
         let v = if v.parts.is_empty() && !v.place && !(simple && matches!(pat.kind, PatKind::Wild)) {
-            let n = match pat.kind { PatKind::Binding(_, _, n, _) => crate::cx::kw(n.as_str()), _ => f.t("x") };
+            let n = match pat.kind { PatKind::Binding(_, _, n, _) => f.cx.var_name(n.as_str()), _ => f.t("x") };
             f.emit(format!("let {n} = {}", v.at(1)));
             V { view: v.view, ..V::place(n) }
         } else { v };
@@ -644,7 +644,7 @@ fn bind_loop<'tcx>(f: &mut Fx<'_, 'tcx>, p: &'tcx hir::Pat<'tcx>, v: V) {
     if let PatKind::Binding(m, id, n, None) = p.kind {
         if !v.parts.is_empty() { crate::pat::conds(f, p, &v); return; }
         let t = f.cx.norm(f.tr.node_type(id), f.env);
-        let name = crate::cx::kw(n.as_str());
+        let name = f.cx.var_name(n.as_str());
         if v.s != name && (f.copy(t) || m.1.is_mut()) && !t.ref_mutability().is_some_and(|m| m.is_mut()) { f.emit(format!("let {name} = {}{}", if f.copy(t) { "" } else { "move " }, v.at(1))); f.declare(id, n.as_str(), false); return; }
     }
     if let PatKind::Ref(q, ..) = p.kind { return bind_loop(f, q, v); }

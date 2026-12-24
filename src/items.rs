@@ -604,7 +604,7 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
         }
         if let crate::facts::Fact::Place { pre, .. } = &fact {
             let mut b = pre.join("\n");
-            for (i, p) in body.params.iter().enumerate() { if let PatKind::Binding(_, _, n, _) = p.pat.kind { b = crate::facts::subst(&b, &format!("__p{i}"), &kw(n.as_str())); } }
+            for (i, p) in body.params.iter().enumerate() { if let PatKind::Binding(_, _, n, _) = p.pat.kind { b = crate::facts::subst(&b, &format!("__p{i}"), &self.cx.var_name(n.as_str())); } }
             return format!("{h} {{\n{b}\n}}");
         }
         if half == Some(crate::lend::Half::Put) && crate::facts::effects(self.cx, f.tr, body.value) {
@@ -658,7 +658,7 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
                     let names = tcx.fn_arg_idents(a.def_id);
                     let mut dg = vec![];
                     let kept = self.cx.kept(a.def_id);
-                    let mut ps: Vec<String> = sig.inputs().iter().enumerate().map(|(i, t)| { let p = kept_param(self.cx, &kept, i, *t, env, || dyn_param(self.cx, self.cx.param(*t, Some(a.def_id), env), *t, i, &mut dg)); format!("{}{}: {}", if p.mode.is_empty() { String::new() } else { format!("{} ", p.mode) }, names.get(i).copied().flatten().map(|n| kw(n.as_str())).unwrap_or(format!("a{i}")), p.ty) }).collect();
+                    let mut ps: Vec<String> = sig.inputs().iter().enumerate().map(|(i, t)| { let p = kept_param(self.cx, &kept, i, *t, env, || dyn_param(self.cx, self.cx.param(*t, Some(a.def_id), env), *t, i, &mut dg)); format!("{}{}: {}", if p.mode.is_empty() { String::new() } else { format!("{} ", p.mode) }, names.get(i).copied().flatten().map(|n| self.cx.var_name(n.as_str())).unwrap_or(format!("a{i}")), p.ty) }).collect();
                     if self.cx.needs_cx.borrow().contains(&a.def_id) { ps.insert(a.is_method() as usize, "mut cx: rs.Cx".into()); }
                     let o = self.cx.norm(sig.output(), env);
                     for (sfx, o, ps) in halves(self.cx, a.def_id, o, ps, env) {

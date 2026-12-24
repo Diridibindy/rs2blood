@@ -95,11 +95,17 @@ pub fn ours<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>, d: DefId) -> String {
     let targs = {
         let g = tcx.generics_of(d);
         let ids: Vec<Ty<'tcx>> = g.own_params.iter().filter(|p| matches!(p.kind, ty::GenericParamDefKind::Type { .. })).map(|p| Ty::new_param(tcx, p.index, p.name)).filter(|t| f.cx.fn_bound(*t, d).is_none() && f.cx.conv_bound(*t, d).is_none()).collect();
-        let loose = ids.iter().any(|t| !inputs.iter().any(|i| i.walk().any(|x| x.as_type() == Some(*t))));
+        let denv = ty::TypingEnv::non_body_analysis(tcx, d);
+        let ib: Vec<String> = inputs.iter().map(|i| f.cx.ty(*i, denv)).collect();
+        let loose = ids.iter().any(|t| {
+            let pn = f.cx.ty(*t, denv);
+            !inputs.iter().any(|i| i.walk().any(|x| x.as_type() == Some(*t)))
+                || !ib.iter().any(|s| s.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == pn))
+        });
         let nid = if let ExprKind::Call(c, _) = e.kind { c.hir_id } else { e.hir_id };
         if loose && g.parent.is_none_or(|p| tcx.generics_of(p).own_params.iter().all(|p| matches!(p.kind, ty::GenericParamDefKind::Lifetime))) {
             let na = f.tr.node_args(nid);
-            format!("<{}>", ids.iter().map(|t| { let ty::Param(p) = t.kind() else { unreachable!() }; na.get(p.index as usize).and_then(|a| a.as_type()).map(|t| f.ty(t)).unwrap_or("_".into()) }).collect::<Vec<_>>().join(", "))
+            format!("<{}>", ids.iter().map(|t| { let ty::Param(p) = t.kind() else { unreachable!() }; na.get(p.index as usize).and_then(|a| a.as_type()).map(|t| f.cx.strip_view(f.ty(t))).unwrap_or("_".into()) }).collect::<Vec<_>>().join(", "))
         } else { String::new() }
     };
     if method {
@@ -357,7 +363,7 @@ fn lift<'tcx>(f: &mut Fx<'_, 'tcx>, c: &'tcx hir::Closure<'tcx>) -> Option<Strin
         let ts = f.cx.strip_view(ts);
         let ts = if let Some(x) = ts.strip_prefix('[').and_then(|x| x.strip_suffix(']')) { if x.contains(';') { ts.clone() } else { format!("Vec<{x}>") } } else { ts };
         let base = tcx.hir_name(*id).to_string();
-        let mut n = kw(&if base == "self" { "me_c".to_string() } else { base });
+        let mut n = f.cx.var_name(&if base == "self" { "me_c".to_string() } else { base });
         while n == "cx" || caps.iter().any(|(m, _): &(String, String)| *m == n) { n.push('_'); }
         let v = f.locals[id].v.clone();
         vals.push(format!("{n}: {}", if f.copy(u) { v.s.clone() } else { own(&v) }));

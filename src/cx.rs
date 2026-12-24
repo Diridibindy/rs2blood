@@ -195,6 +195,15 @@ impl<'tcx> Cx<'tcx> {
         (r.is_static() && !m.is_mut() && matches!(u.kind(), ty::Adt(..))).then_some(u)
     }
 
+    /// Local/parameter name safe from Blood keywords and root crate namespaces (which would shadow qualified calls).
+    pub fn var_name(&self, name: &str) -> String {
+        let s = kw(name);
+        if s == "rs" || s == "fns" || s == self.crate_ns(LOCAL_CRATE) || self.tcx.crates(()).iter().any(|c| self.ours(c.as_def_id()) && self.crate_ns(*c) == s) {
+            return cap_ident(&format!("{s}_"));
+        }
+        s
+    }
+
     pub fn raw_name(&self, d: DefId) -> (String, String) {
         let tcx = self.tcx;
         // Items of a type live beside the type, whichever module the impl is in.

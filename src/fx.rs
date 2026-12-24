@@ -626,7 +626,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         } else if name.as_bytes().first().is_some_and(|b| b.is_ascii_uppercase()) {
             kw(&format!("v_{name}"))
         } else {
-            kw(name)
+            self.cx.var_name(name)
         };
         self.bind(id, V { s: n.clone(), p: 100, place: true, view, ..V::default() });
         n
