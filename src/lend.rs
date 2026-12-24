@@ -61,7 +61,7 @@ pub fn lent_item(v: V) -> V {
     if v.seq == 3 { return match v.s.strip_suffix("[0]") { Some(b) => V::atom(b), None => v }; }
     let i = crate::expr::open(&v.s);
     let (b, ix) = (&v.s[..i], &v.s[i + 1..v.s.len() - 1]);
-    V::atom(if v.seq == 1 { format!("{b}.slice_mut({ix}, {ix} + 1)") } else { format!("{b}[{ix}..{ix} + 1]") })
+    V::atom(if v.seq == 1 { format!("{b}.slice_mut({ix}, {ix} + 1)") } else { format!("rs.sub_mut(mut {b}, {ix}, {ix} + 1)") })
 }
 
 impl<'a, 'tcx> Fx<'a, 'tcx> {
@@ -125,10 +125,14 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         }
         let p = v.s.clone();
         let l = self.t("lent");
+        let mut slim = false;
         if self.cx.kind(t) == K::Opt {
             let ts = self.ty(tys[0]);
-            self.emit(format!("let {l}: Vec<{ts}> = rs.opt_vec(std.mem.replace(mut {p}, .None))"));
-            self.opened(l.clone(), format!("if {l}.len() > 0 {{\n{p} = .Some(rs.pop(mut {l}))\n}}"));
+            slim = is_slice(&ts);
+            if slim { self.emit(format!("let {l}: Vec<{ts}> = rs.opt_sl(mut {p})")); } else {
+                self.emit(format!("let {l}: Vec<{ts}> = rs.opt_vec(std.mem.replace(mut {p}, .None))"));
+                self.opened(l.clone(), format!("if {l}.len() > 0 {{\n{p} = .Some(rs.pop(mut {l}))\n}}"));
+            }
         } else {
             let h = self.cx.hole(t, self.env)?;
             let named = vd.ctor.is_none();
@@ -150,7 +154,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         let many = tys.len() > 1;
         for (i, s) in subs.iter().enumerate() {
             let Some(s) = s else { continue };
-            let mut at = V { seq: if many { 0 } else { 1 }, ..V::place(if many { format!("{l}[0].{i}") } else { format!("{l}[0]") }) };
+            let mut at = V { seq: if many { 0 } else { 1 }, ..V::place(if many { format!("{l}[0].{i}") } else if slim { format!("{l}[0][0]") } else { format!("{l}[0]") }) };
             let mut ft = tys[i];
             // `as_deref_mut`, or a box behind the pattern.
             if self.cx.kind(ft) == K::Box && self.ty(ft).starts_with("Vec<") {
@@ -248,7 +252,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
             if v.seq != 0 && v.s.ends_with(']') {
                 let i = crate::expr::open(&v.s);
                 let (b, ix) = (&v.s[..i], &v.s[i + 1..v.s.len() - 1]);
-                return if v.seq == 1 { format!("{b}.slice_mut({ix}, {ix} + 1)") } else { format!("{b}[{ix}..{ix} + 1]") };
+                return if v.seq == 1 { format!("{b}.slice_mut({ix}, {ix} + 1)") } else { format!("rs.sub_mut(mut {b}, {ix}, {ix} + 1)") };
             }
         }
         // A value the function made itself has no other home.
@@ -413,11 +417,12 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
                 // The payload leaves the option empty and refills it.
                 let (l, p) = (self.t("lent"), v.s);
                 let ts = self.ty(u);
-                self.emit(format!("let {l}: Vec<{ts}> = rs.opt_vec(std.mem.replace(mut {p}, .None))"));
+                let slim = is_slice(&ts);
+                self.emit(if slim { format!("let {l}: Vec<{ts}> = rs.opt_sl(mut {p})") } else { format!("let {l}: Vec<{ts}> = rs.opt_vec(std.mem.replace(mut {p}, .None))") });
                 let n = self.opens.len();
-                self.opened(l.clone(), format!("if {l}.len() > 0 {{\n{p} = .Some(rs.pop(mut {l}))\n}}"));
+                if !slim { self.opened(l.clone(), format!("if {l}.len() > 0 {{\n{p} = .Some(rs.pop(mut {l}))\n}}")); }
                 let boxed = self.cx.kind(u) == K::Box && self.ty(u).starts_with("Vec<") && self.cx.short(d).ends_with("deref_mut");
-                let (place, u) = if boxed { let ty::Adt(_, a) = u.kind() else { return false }; (format!("{l}[0][0]"), a.types().nth(0).unwrap()) } else { (format!("{l}[0]"), u) };
+                let (place, u) = if boxed { let ty::Adt(_, a) = u.kind() else { return false }; (format!("{l}[0][0]"), a.types().nth(0).unwrap()) } else { (format!("{l}[0]{}", if slim { "[0]" } else { "" }), u) };
                 let _ = h;
                 let b = self.body(|f| then(f, V { seq: 1, ..V::place(place) }, u));
                 self.emit(format!("if {l}.len() > 0 {{\n{b}\n}}"));
@@ -544,3 +549,6 @@ impl<'tcx> crate::cx::Cx<'tcx> {
 
 /// The local pattern names a parameter by.
 pub fn simple(p: &hir::Pat<'_>) -> Option<HirId> { if let PatKind::Binding(_, id, _, None) = p.kind { Some(id) } else { None } }
+
+/// `[T]`, not `[T; n]`.
+pub fn is_slice(ts: &str) -> bool { ts.starts_with('[') && ts.ends_with(']') && !ts.contains("; ") }

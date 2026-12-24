@@ -451,7 +451,7 @@ impl<'tcx> Cx<'tcx> {
                 if let ty::ClauseKind::Trait(b) = c.kind().skip_binder() {
                     if b.self_ty() != t || self.absent(b.def_id()) { continue; }
                     let n = tcx.item_name(b.def_id());
-                    let s = if self.ours(b.def_id()) { self.trait_text(b.trait_ref, ty::TypingEnv::non_body_analysis(tcx, d)) } else { match n.as_str() {
+                    let s = if self.ours(b.def_id()) { let io = matches!(tcx.def_kind(d), rustc_hir::def::DefKind::Fn | rustc_hir::def::DefKind::AssocFn) && self.io_trait(b.def_id()) && self.inst(d, p.index as usize); format!("{}{}", if io { "io " } else { "" }, self.trait_text(b.trait_ref, ty::TypingEnv::non_body_analysis(tcx, d))) } else { match n.as_str() {
                         "Clone" => "std.Clone".into(), "Copy" => "std.Copy".into(), "PartialEq" | "Eq" => "Eq".into(), "Hash" => "Hash".into(),
                         "Ord" | "PartialOrd" => "Ord".into(), "Default" => "Default".into(), "Display" | "Debug" | "ToString" => "std.Show".into(), _ => continue,
                     } };
@@ -483,4 +483,4 @@ pub fn is_writer<'tcx>(cx: &Cx<'tcx>, t: Ty<'tcx>) -> bool {
 }
 
 /// `impl Trait` parameters have no name of their own.
-fn param_name(p: ty::ParamTy) -> String { if p.name.as_str().starts_with("impl ") { format!("P{}", p.index) } else { kw(p.name.as_str()) } }
+pub fn param_name(p: ty::ParamTy) -> String { if p.name.as_str().starts_with("impl ") { format!("P{}", p.index) } else { kw(p.name.as_str()) } }

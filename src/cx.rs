@@ -85,6 +85,12 @@ pub struct Cx<'tcx> {
     pub their_defaults: std::collections::HashMap<String, String>,
     pub lifted: RefCell<BTreeMap<(String, String), Vec<Lifted>>>,
     pub by_h: Cell<bool>,
+    /// Traits with methods Blood traits cannot hold, and `&dyn` parameters that end up in a value.
+    pub io_memo: RefCell<HashMap<DefId, bool>>,
+    pub keeps_memo: RefCell<HashMap<(DefId, usize), bool>>,
+    pub known_keeps: HashSet<String>,
+    pub inst: RefCell<HashSet<(DefId, usize)>>,
+    pub known_inst: HashSet<String>,
     pub holes: RefCell<std::collections::BTreeSet<String>>,
     /// Workspace crate names or `prefix*` patterns treated as translated peers (`RS2BLOOD_OURS` / `RS2BLOOD_CRATES`).
     pub workspace_crates: Vec<String>,

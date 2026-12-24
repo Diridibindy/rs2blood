@@ -211,6 +211,7 @@ fn opt_lent<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, r: E<'tcx>, c: E<'tcx>) -> Option<V>
             f.opened(l.clone(), format!("if {l}.len() > 0 {{\nmatch rs.back(move {l}) {{\n.{var}(v) => {} = .Some(rs.back(move v))\n_ => rt.panic(\"payload\")\n}}\n}}", p.s));
         }
         None => {
+            if crate::lend::is_slice(&ts) { f.emit(format!("let {l}: Vec<{ts}> = rs.opt_sl(mut {})", p.s)); return Some(V { seq: 0, ..V::bin(format!("if {l}.len() > 0 {{\n{}\n}} else {{\n.None\n}}", inner(&v.s).replace(&format!("{l}[0]"), &format!("{l}[0][0]"))), 0) }); }
             f.emit(format!("let {l}: Vec<{ts}> = rs.opt_vec(std.mem.replace(mut {}, .None))", p.s));
             f.opened(l.clone(), format!("if {l}.len() > 0 {{\n{} = .Some(rs.back(move {l}))\n}}", p.s));
         }

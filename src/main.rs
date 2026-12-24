@@ -24,6 +24,7 @@ mod pat;
 mod shared;
 mod slot;
 mod stdmap;
+mod templ;
 mod types;
 use rustc_driver_impl::{Callbacks, Compilation};
 use rustc_middle::ty::TyCtxt;
@@ -76,6 +77,8 @@ impl Callbacks for Tr {
         let old_holes: HashSet<String> = lines(&dir.join("holes.tsv")).into_iter().map(|l| l[0].clone()).collect();
         let mut known_mut = HashSet::new();
         for e in std::fs::read_dir(&self.out).into_iter().flatten().flatten() { if e.path() != dir { for l in lines(&e.path().join("needs.tsv")) { if l.len() > 1 && l[0] == "mut" { known_mut.insert(l[1].clone()); } } } }
+        let (mut known_keeps, mut known_inst) = (HashSet::new(), HashSet::new());
+        for e in std::fs::read_dir(&self.out).into_iter().flatten().flatten() { if e.path() != dir { for l in lines(&e.path().join("needs.tsv")) { if l.len() > 1 && l[0] == "keeps" { known_keeps.insert(l[1].clone()); } else if l.len() > 1 && l[0] == "inst" { known_inst.insert(l[1].clone()); } } } }
         let mut owns = HashSet::new();
         for e in std::fs::read_dir(&modes_dir).into_iter().flatten().flatten() { for l in lines(&e.path()) { if l.len() > 1 && l[1] == "own" { owns.insert(l[0].clone()); } } }
         let modes: HashMap<String, String> = lines(&modes_dir.join(format!("{krate}.tsv"))).into_iter().filter(|l| l.len() > 1).fold(HashMap::new(), |mut m, l| { let e: &mut String = m.entry(l[0].clone()).or_default(); if !e.is_empty() { e.push(','); } e.push_str(&l[1]); m });
@@ -90,7 +93,7 @@ impl Callbacks for Tr {
         let held = std::fs::read_dir(dir.parent().unwrap()).into_iter().flatten().flatten().flat_map(|e| std::fs::read_to_string(e.path().join("arenas.tsv")).unwrap_or_default().lines().filter_map(|l| Some(l.split_once('\t')?.1.to_string())).collect::<Vec<_>>()).collect();
         let mut their_defaults = HashMap::new();
         for e in std::fs::read_dir(&self.out).into_iter().flatten().flatten() { if e.path() != dir { for l in lines(&e.path().join("defaults.tsv")) { if l.len() > 1 { their_defaults.insert(l[0].clone(), l[1].replace("\u{1}", "\n")); } } } }
-        let cx = cx::Cx { stored: RefCell::new(BTreeMap::new()), defaults: RefCell::new(vec![]), their_defaults, held, lift, alias, lifted: RefCell::new(BTreeMap::new()), by_h: Cell::new(false), tcx, owns, gaps: RefCell::new(vec![]), wants: RefCell::new(BTreeMap::new()), rt, modes, cur_ns: RefCell::new(String::new()), cur_fn: RefCell::new(String::new()), needs_cx: RefCell::new(HashSet::new()), needs_io: RefCell::new(HashSet::new()), io_used: Cell::new(false), owner: Cell::new(None), statics: RefCell::new(vec![]), adopted, hand, facts: RefCell::new(facts), arenas: RefCell::new(BTreeMap::new()), dyns: RefCell::new(Default::default()), fns: Cell::new(0), stubbed: Cell::new(0), tests: false, todo_n: Cell::new(0), lent_mut: RefCell::new(HashMap::new()), known_mut, holes: RefCell::new(holes), lacks: RefCell::new(Default::default()), workspace_crates, ty_depth: Cell::new(0), ambig_adts, mono_queue: RefCell::new(vec![]), mono_done: RefCell::new(HashSet::new()) };
+        let cx = cx::Cx { io_memo: Default::default(), keeps_memo: Default::default(), known_keeps, inst: Default::default(), known_inst, stored: RefCell::new(BTreeMap::new()), defaults: RefCell::new(vec![]), their_defaults, held, lift, alias, lifted: RefCell::new(BTreeMap::new()), by_h: Cell::new(false), tcx, owns, gaps: RefCell::new(vec![]), wants: RefCell::new(BTreeMap::new()), rt, modes, cur_ns: RefCell::new(String::new()), cur_fn: RefCell::new(String::new()), needs_cx: RefCell::new(HashSet::new()), needs_io: RefCell::new(HashSet::new()), io_used: Cell::new(false), owner: Cell::new(None), statics: RefCell::new(vec![]), adopted, hand, facts: RefCell::new(facts), arenas: RefCell::new(BTreeMap::new()), dyns: RefCell::new(Default::default()), fns: Cell::new(0), stubbed: Cell::new(0), tests: false, todo_n: Cell::new(0), lent_mut: RefCell::new(HashMap::new()), known_mut, holes: RefCell::new(holes), lacks: RefCell::new(Default::default()), workspace_crates, ty_depth: Cell::new(0), ambig_adts, mono_queue: RefCell::new(vec![]), mono_done: RefCell::new(HashSet::new()) };
         let (mut kc, mut ki) = (HashSet::new(), HashSet::new());
         for e in std::fs::read_dir(&self.out).into_iter().flatten().flatten() {
             if e.path() == dir { continue; }
@@ -98,6 +101,9 @@ impl Callbacks for Tr {
         }
         shared::run(&cx, &cx.known_mut);
         items::needs(&cx, &kc, &ki);
+        cx.io_memo.borrow_mut().clear();
+        cx.keeps_memo.borrow_mut().clear();
+        cx.find_inst();
         let mut o = items::Out::new(&cx);
         o.run();
         let mut by: BTreeMap<String, Vec<(String, String, String)>> = BTreeMap::new();
@@ -134,6 +140,8 @@ impl Callbacks for Tr {
         let mut n = String::new();
         for (k, set) in [("cx", &cx.needs_cx), ("io", &cx.needs_io)] { let mut v: Vec<String> = set.borrow().iter().filter(|d| d.is_local() || cx.tcx.trait_of_assoc(**d).is_some()).map(|d| { let (a, b) = cx.raw_name(*d); format!("{k}\t{a}.{b}\n") }).collect(); v.sort(); n.extend(v); }
         { let mut v: Vec<String> = cx.lent_mut.borrow().iter().filter(|(d, _)| d.is_local()).flat_map(|(d, is)| { let (a, b) = cx.raw_name(*d); is.iter().map(move |i| format!("mut\t{a}.{b}#{i}\n")).collect::<Vec<_>>() }).collect(); v.sort(); n.extend(v); }
+        { let mut v: Vec<String> = cx.keeps_memo.borrow().iter().filter(|((d, _), k)| **k && d.is_local()).map(|((d, i), _)| { let (a, b) = cx.raw_name(*d); format!("keeps\t{a}.{b}#{i}\n") }).collect(); v.sort(); n.extend(v); }
+        { let mut v: Vec<String> = cx.inst.borrow().iter().map(|(d, i)| { let (a, b) = cx.raw_name(*d); format!("inst\t{a}.{b}#{i}\n") }).collect(); v.sort(); n.extend(v); }
         std::fs::write(dir.join("needs.tsv"), n).unwrap();
         let mut w = String::new();
         for (k, (sig, n)) in cx.wants.borrow().iter() { let _ = writeln!(w, "{n}\t{k}\t{sig}"); }
@@ -210,7 +218,7 @@ fn globals(dir: &Path, out: &mut Vec<String>) {
 fn main() {
     let mut a: Vec<String> = std::env::args().collect();
     if a.get(1).is_some_and(|s| s.ends_with("rustc")) { a.remove(1); }
-    if a.get(1).is_some_and(|s| s == "--merge") { merge(Path::new(&a[2]), Path::new(&a[3]), Some(&a[4..])); return; }
+    if a.get(1).is_some_and(|s| s == "--merge") { merge(Path::new(&a[2]), Path::new(&a[3]), Some(&a[4..])); templ::instantiate(Path::new(&a[3])); return; }
     let out = PathBuf::from(std::env::var("RS2BLOOD_OUT").unwrap_or_else(|_| "gen".into()));
     rustc_driver_impl::compiler_entrypoint(&a, &mut Tr { out });
 }

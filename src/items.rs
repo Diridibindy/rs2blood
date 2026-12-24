@@ -44,6 +44,32 @@ fn io_call(k: &str) -> bool {
     matches!(h, "fs" | "env" | "process" | "File" | "OpenOptions" | "DirEntry" | "ReadDir" | "Command") || h == "Path" && matches!(m, "exists" | "is_file" | "is_dir" | "canonicalize" | "metadata" | "read_dir" | "try_exists") || h == "PathBuf" && m == "exists" || matches!(k, "Timestamp::now" | "TimeZone::system" | "Zoned::now" | "SystemTime::now" | "Instant::now" | "Instant::elapsed" | "SystemTime::elapsed" | "stdio::_print" | "io::_print" | "stdio::stdout" | "stdio::stderr")
 }
 
+/// A payload of a large enum leaves the function only when the enum itself was a view.
+fn view_reads(b: &str) -> String {
+    let path = |c: char| c.is_alphanumeric() || "_.[]".contains(c);
+    let place = |s: &str| s.starts_with(|c: char| c.is_lowercase()) && s.chars().all(path) && !matches!(s, "true" | "false") && !s.starts_with("cx.")
+        // A local that holds views itself would be borrowed in their place.
+        && !["Option<", "Result<", "("].iter().any(|t| b.contains(&format!("let {s}: {t}")));
+    b.lines().map(|l| {
+        let mut l = l.to_string();
+        if let Some(i) = l.find("match ") { if let Some(x) = l[i + 6..].strip_suffix(" {") { if place(x) && !l[..i].ends_with(|c: char| c.is_alphanumeric()) { l = format!("{}match rs.vw({x}) {{", &l[..i]); } } }
+        if let (Some(i), Some(x)) = (l.find(" = "), l.strip_suffix(" else {")) { if l.trim_start().starts_with("let .") { let x = x[i + 3..].to_string(); if place(&x) { l = format!("{} = rs.vw({x}) else {{", &l[..i]); } } }
+        let mut at = 0;
+        while let Some(i) = l[at..].find(" is .").map(|i| i + at) {
+            let from = l[..i].rfind(|c| !path(c)).map_or(0, |j| j + 1);
+            let x = l[from..i].to_string();
+            if place(&x) && !l[..from].ends_with("move ") && !l[..from].ends_with(')') { l = format!("{}rs.vw({x}){}", &l[..from], &l[i..]); at = i + 12; } else { at = i + 5; }
+        }
+        l
+    }).collect::<Vec<_>>().join("\n")
+}
+
+fn namesake(cx: &Cx<'_>, d: DefId) -> bool {
+    let tcx = cx.tcx;
+        let Some(p) = tcx.opt_parent(d) else { return false };
+        matches!(tcx.type_of(p).instantiate_identity().skip_norm_wip().kind(), ty::Adt(a, _) if tcx.inherent_impls(a.did()).iter().any(|x| tcx.associated_items(*x).in_definition_order().any(|y| y.name() == tcx.item_name(d))))
+}
+
 /// Who needs `cx` and who does I/O, closed over the call graph.
 /// A borrow answered out of an arena: the checker follows a field of the value only from a name.
 fn name_reads(b: &str) -> String {
@@ -66,6 +92,24 @@ pub fn needs(cx: &Cx<'_>, known_cx: &HashSet<String>, known_io: &HashSet<String>
     let (mut c, mut io) = (HashSet::new(), HashSet::new());
     struct S<'b, 'tcx> { cx: &'b Cx<'tcx>, tr: &'tcx ty::TypeckResults<'tcx>, calls: HashSet<DefId>, c: bool, io: bool }
     impl<'tcx> S<'_, 'tcx> {
+        /// A closure parameter, not a stored function.
+        fn is_param(&self, g: &hir::Expr<'_>) -> bool {
+            let ExprKind::Path(hir::QPath::Resolved(_, p)) = g.kind else { return matches!(g.kind, ExprKind::Path(_)) };
+            let Res::Local(id) = p.res else { return true };
+            matches!(self.cx.tcx.parent_hir_node(id), hir::Node::Param(_))
+        }
+        /// A stored function handed on as a closure is called inside one.
+        fn passes(&mut self, d: DefId, args: Vec<&'tcx hir::Expr<'tcx>>) {
+            let env = ty::TypingEnv::non_body_analysis(self.cx.tcx, self.tr.hir_owner.to_def_id());
+            for (a, t) in args.into_iter().zip(self.cx.sig(d).inputs()) {
+                if !self.cx.fn_like_pub(t.peel_refs(), Some(d)) { continue; }
+                let mut x = crate::fx::Fx::unblock(a);
+                while let ExprKind::AddrOf(_, _, y) | ExprKind::Unary(hir::UnOp::Deref, y) = x.kind { x = crate::fx::Fx::unblock(y); }
+                let Some(at) = self.tr.expr_ty_opt(x) else { continue };
+                let dy = matches!(at.peel_refs().kind(), ty::Dynamic(..));
+                if let Some(u) = self.cx.callable(at).or_else(|| dy.then(|| at.peel_refs())) { if self.cx.stored_fn(u, env).is_some() && !(dy && self.is_param(x)) { self.c = true; self.io = true; } }
+            }
+        }
         fn land(&mut self, d: DefId, a: ty::GenericArgs<'tcx>) {
             if a.is_empty() { return; }
             let env = ty::TypingEnv::non_body_analysis(self.cx.tcx, self.tr.hir_owner.to_def_id());
@@ -103,9 +147,10 @@ pub fn needs(cx: &Cx<'_>, known_cx: &HashSet<String>, known_io: &HashSet<String>
                     let u = t.peel_refs();
                     let env = ty::TypingEnv::non_body_analysis(self.cx.tcx, self.tr.hir_owner.to_def_id());
                     self.cx.callable(u).is_some_and(|c| self.cx.stored_fn(c, env).is_some())
-                        || matches!(u.kind(), ty::Dynamic(..)) && !matches!(crate::fx::Fx::unblock(g).kind, ExprKind::Path(_)) && self.cx.stored_fn(u, env).is_some()
+                        || matches!(u.kind(), ty::Dynamic(..)) && !self.is_param(crate::fx::Fx::unblock(g)) && self.cx.stored_fn(u, env).is_some()
                 }) => { self.c = true; self.io = true; }
                 ExprKind::Call(_, args) | ExprKind::MethodCall(_, _, args, _) => if let Some(d) = self.cx.callee(self.tr, e) {
+                    if self.cx.ours(d) { let v: Vec<_> = match e.kind { ExprKind::MethodCall(_, r, ..) => std::iter::once(r).chain(args).collect(), _ => args.iter().collect() }; self.passes(d, v); }
                     if !self.cx.ours(d) {
                         let k = self.cx.short(d);
                         if matches!(k.as_str(), "Rc::new" | "Arc::new" | "Rc::new_cyclic" | "Weak::upgrade" | "Rc::strong_count" | "Arc::strong_count" | "Rc::try_unwrap" | "Rc::get_mut" | "Arc::get_mut" | "Rc::make_mut" | "Arc::make_mut" | "Arc::new_cyclic") {
@@ -170,9 +215,10 @@ pub fn needs(cx: &Cx<'_>, known_cx: &HashSet<String>, known_io: &HashSet<String>
         hir::intravisit::Visitor::visit_expr(&mut s, tcx.hir_body_owned_by(id).value);
         let d = id.to_def_id();
         let (ns, n) = cx.raw_name(d);
-        if let Some((x, y)) = cx.by_hand(d) { if let Some(t) = tcx.trait_item_of(d) { if cx.ours(t) && !cx.adopted.contains_key(&cx.raw_name(t).0) { calls.entry(t).or_default().insert(d); } } if x { c.insert(d); } if y { io.insert(d); } continue; }
+        let twin = tcx.trait_item_of(d).is_some_and(|t| t != d && cx.ours(t)) && namesake(cx, d);
+        if let Some((x, y)) = cx.by_hand(d).filter(|_| !twin) { if let Some(t) = tcx.trait_item_of(d) { if cx.ours(t) && !cx.adopted.contains_key(&cx.raw_name(t).0) { calls.entry(t).or_default().insert(d); } } if x { c.insert(d); } if y { io.insert(d); } continue; }
         // An impl here for a hand-written type of another crate is still ours to translate.
-        if let Some(sigs) = cx.adopted.get(&ns).filter(|s| s.contains_key(&n) || ns.split('.').next() == Some(tcx.crate_name(LOCAL_CRATE).as_str())) {
+        if let Some(sigs) = cx.adopted.get(&ns).filter(|s| !twin && s.contains_key(&n) || ns.split('.').next() == Some(tcx.crate_name(LOCAL_CRATE).as_str())) {
             if let Some(&(x, y)) = sigs.get(&n) { if x { c.insert(d); } if y { io.insert(d); } }
             continue;
         }
@@ -335,7 +381,7 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
             ty::Tuple(ts) => ts.len() > 4,
             ty::Dynamic(..) => self.cx.dyn_trait(t).is_none() || !show,
             _ => matches!(self.cx.kind(t), K::Rc | K::Weak | K::Iter | K::Heap) || show && self.cx.kind(t) == K::Deque || self.cx.ty(t, ty::TypingEnv::non_body_analysis(tcx, d)).starts_with("rt."),
-        })))
+        })) || show && self.cx.ty(tcx.type_of(f.did).instantiate_identity().skip_norm_wip(), ty::TypingEnv::non_body_analysis(tcx, d)).replace("view str", "").contains("view "))
     }
 
     /// Traits a derive cannot give this type.
@@ -507,9 +553,10 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
         for (i, (p, t)) in body.params.iter().zip(sig.inputs()).enumerate() {
             let t = self.cx.norm(*t, env);
             if self.cx.kind(t) == K::Phantom { continue; }
-            let pr = dyn_param(self.cx, self.cx.param(t, None, env), t, i, &mut dg);
+            let pr = dyn_param(self.cx, self.cx.param(t, None, env), t, i, &mut dg, (d, i));
             let n = match p.pat.kind {
                 PatKind::Binding(m, bid, n, None) => {
+                    if dg.last().is_some_and(|g| g.starts_with(&format!("{}: ", pr.ty))) { f.dyn_names.insert(bid, pr.ty.clone()); }
                     let n = f.declare(bid, n.as_str(), pr.ty == "view str");
                     if m.1.is_mut() && pr.mode.is_empty() && !pr.ty.starts_with('(') { later.push(format!("let {n} = {n}")); }
                     n
@@ -538,15 +585,12 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
         };
         if b.is_empty() { return format!("{h} {{}}"); }
         let b = if h.contains("-> view ") || h.contains("-> Option<view ") { name_reads(&b) } else { b };
+        let b = if h.split_once(") -> ").is_some_and(|x| x.1.contains("view ")) { view_reads(&b) } else { b };
         if !b.contains('\n') && !b.starts_with("let ") && h.len() + b.len() < 110 { format!("{h} {{ {b} }}") } else { format!("{h} {{\n{b}\n}}") }
     }
 
     /// The type of this trait impl has an inherent method of the same name.
-    fn namesake(&self, d: DefId) -> bool {
-        let tcx = self.cx.tcx;
-        let Some(p) = tcx.opt_parent(d) else { return false };
-        matches!(tcx.type_of(p).instantiate_identity().skip_norm_wip().kind(), ty::Adt(a, _) if tcx.inherent_impls(a.did()).iter().any(|x| tcx.associated_items(*x).in_definition_order().any(|y| y.name() == tcx.item_name(d))))
-    }
+    fn namesake(&self, d: DefId) -> bool { namesake(self.cx, d) }
 
     /// One function. `head` replaces the name inside trait impls.
     pub fn func(&self, id: LocalDefId, head: Option<&str>, in_impl: bool) -> String {
@@ -599,11 +643,12 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
                 ps.push(format!("me_h: rt.Handle<{}>", self.cx.ty(u, env)));
                 continue;
             }
-            let pr = dyn_param(self.cx, self.cx.param(t, Some(d), env), t, ps.len(), &mut dg);
+            let pr = dyn_param(self.cx, self.cx.param(t, Some(d), env), t, ps.len(), &mut dg, (d, i));
             if self.cx.kind(t) == K::Phantom { continue; }
             let slice = matches!(t.kind(), ty::Ref(_, u, _) if matches!(u.kind(), ty::Slice(_)));
             let n = match p.pat.kind {
                 PatKind::Binding(m, bid, n, None) => {
+                    if dg.last().is_some_and(|g| g.starts_with(&format!("{}: ", pr.ty))) { f.dyn_names.insert(bid, pr.ty.clone()); }
                     let n = f.declare(bid, n.as_str(), pr.ty == "view str");
                     if m.1.is_mut() && pr.mode.is_empty() && !pr.ty.starts_with('(') { later.push(format!("let {n} = {n}")); }
                     n
@@ -663,6 +708,7 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
         }
         if b.is_empty() { return format!("{h} {{}}"); }
         let b = if h.contains("-> view ") || h.contains("-> Option<view ") { name_reads(&b) } else { b };
+        let b = if h.split_once(") -> ").is_some_and(|x| x.1.contains("view ")) { view_reads(&b) } else { b };
         if !b.contains('\n') && !b.starts_with("let ") && h.len() + b.len() < 110 { format!("{h} {{ {b} }}") } else { format!("{h} {{\n{b}\n}}") }
     }
 
@@ -691,7 +737,7 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
                     let names = tcx.fn_arg_idents(a.def_id);
                     let mut dg = vec![];
                     let kept = self.cx.kept(a.def_id);
-                    let mut ps: Vec<String> = sig.inputs().iter().enumerate().map(|(i, t)| { let p = kept_param(self.cx, &kept, i, *t, env, || dyn_param(self.cx, self.cx.param(*t, Some(a.def_id), env), *t, i, &mut dg)); format!("{}{}: {}", if p.mode.is_empty() { String::new() } else { format!("{} ", p.mode) }, names.get(i).copied().flatten().map(|n| self.cx.var_name(n.as_str())).unwrap_or(format!("a{i}")), p.ty) }).collect();
+                    let mut ps: Vec<String> = sig.inputs().iter().enumerate().map(|(i, t)| { let p = kept_param(self.cx, &kept, i, *t, env, || dyn_param(self.cx, self.cx.param(*t, Some(a.def_id), env), *t, i, &mut dg, (a.def_id, i))); format!("{}{}: {}", if p.mode.is_empty() { String::new() } else { format!("{} ", p.mode) }, names.get(i).copied().flatten().map(|n| self.cx.var_name(n.as_str())).unwrap_or(format!("a{i}")), p.ty) }).collect();
                     if self.cx.needs_cx.borrow().contains(&a.def_id) { ps.insert(a.is_method() as usize, "mut cx: rs.Cx".into()); }
                     let o = self.cx.norm(sig.output(), env);
                     for (sfx, o, ps) in halves(self.cx, a.def_id, o, ps, env) {
@@ -738,8 +784,8 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
                 if let ty::AssocKind::Const { .. } = a.kind { let t = tcx.type_of(a.def_id).instantiate_identity().skip_norm_wip(); rows.push(format!("sig\t{q}\t{n}\t() -> {}\tnone\t\t", const_ret(self.cx.strip_view(self.cx.ty(t, env))))); }
                 let ty::AssocKind::Fn { .. } = a.kind else { continue };
                 if crate::expr::is_any(self.cx, a.def_id) { continue; }
-                let io = self.cx.needs_io.borrow().contains(&a.def_id);
-                if poly(self.cx, a.def_id) && !(io && own_generics(self.cx, a.def_id).is_empty() && !self.cx.sig(a.def_id).inputs().iter().any(|t| matches!(t.kind(), ty::Ref(_, u, _) if self.cx.dyn_trait(u).is_some()))) { continue; }
+                let io = poly(self.cx, a.def_id);
+                if !own_generics(self.cx, a.def_id).is_empty() { continue; }
                 let (n, target) = if io {
                     let base = self.cx.name(a.def_id).1.rsplit('.').next().unwrap().to_string();
                     let t = crate::cx::cap_ident(&format!("{base}{}", self.cx.poly_suffix(a.def_id)));
@@ -749,7 +795,7 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
                 let sig = self.cx.sig(a.def_id);
                 let mut dg = vec![];
                 let kept = self.cx.kept(a.def_id);
-                let pr: Vec<_> = sig.inputs().iter().enumerate().map(|(i, t)| kept_param(self.cx, &kept, i, *t, env, || dyn_param(self.cx, self.cx.param(*t, Some(a.def_id), env), *t, i, &mut dg))).collect();
+                let pr: Vec<_> = sig.inputs().iter().enumerate().map(|(i, t)| kept_param(self.cx, &kept, i, *t, env, || dyn_param(self.cx, self.cx.param(*t, Some(a.def_id), env), *t, i, &mut dg, (a.def_id, i)))).collect();
                 let me = if !a.is_method() { "none" } else if pr[0].mode.is_empty() { "view" } else { pr[0].mode };
                 let mut ps: Vec<String> = pr.iter().enumerate().map(|(i, p)| format!("{}{}: {}", if p.mode.is_empty() { String::new() } else { format!("{} ", p.mode) }, if i == 0 && a.is_method() { "me".into() } else { format!("a{i}") }, p.ty)).collect();
                 let mut args: Vec<String> = pr.iter().enumerate().skip(a.is_method() as usize).map(|(i, p)| if p.mode.is_empty() { format!("a{i}") } else { format!("{} a{i}", p.mode) }).collect();
@@ -767,7 +813,8 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
                 if self.cx.needs_io.borrow().contains(&a.def_id) { h.push_str(" needs { std.sys.Host }"); }
                 if let Some(e) = &fl { h.push_str(&format!(" fails {{ {e} }}")); }
                 let col = match &target { Some(t) => format!("{n}{sfx}:{t}{sfx}"), None => format!("{n}{sfx}") };
-                rows.push(format!("sig\t{q}\t{col}\t{h}\t{me}\t{}\t{}{}", args.join(", "), if fl.is_some() { "f" } else { "" }, if unit { "u" } else { "" }) + if io { "i" } else { "" });
+                let ios: Vec<String> = dg.iter().filter_map(|g| g.split_once(": io ")).map(|g| format!("{0}={0}", g.0)).collect();
+                rows.push(format!("sig\t{q}\t{col}\t{h}\t{me}\t{}\t{}{}{}\t{}", args.join(", "), if fl.is_some() { "f" } else { "" }, if unit { "u" } else { "" }, if io { "i" } else { "" }, ios.join(";")));
                 }
             }
         });
@@ -947,12 +994,13 @@ fn flags_type<'tcx>(cx: &Cx<'tcx>, d: DefId) -> Option<Ty<'tcx>> {
 }
 
 /// `&dyn Trait` parameters are generic ones: any implementing type fits, `<Trait>Dyn` included.
-fn dyn_param<'tcx>(cx: &Cx<'tcx>, p: crate::types::Param, t: Ty<'tcx>, i: usize, dg: &mut Vec<String>) -> crate::types::Param {
+fn dyn_param<'tcx>(cx: &Cx<'tcx>, p: crate::types::Param, t: Ty<'tcx>, i: usize, dg: &mut Vec<String>, of: (DefId, usize)) -> crate::types::Param {
     let ty::Ref(_, u, _) = t.kind() else { return p };
     let Some(d) = cx.dyn_trait(u) else { return p };
     let ty::Dynamic(preds, _) = u.kind() else { return p };
+    if cx.generics(d).is_empty() && cx.keeps_dyn(of.0, of.1) { return p; }
     let ts: Vec<String> = preds.principal().map(|x| x.skip_binder().args.types().map(|t| cx.ty(t, ty::TypingEnv::fully_monomorphized())).collect()).unwrap_or_default();
-    dg.push(format!("D{i}: {}{}", cx.qual(d), if ts.is_empty() { String::new() } else { format!("<{}>", ts.join(", ")) }));
+    dg.push(format!("D{i}: {}{}{}", if cx.io_trait(d) && cx.inst(of.0, 1000 + of.1) { "io " } else { "" }, cx.qual(d), if ts.is_empty() { String::new() } else { format!("<{}>", ts.join(", ")) }));
     crate::types::Param { mode: p.mode, ty: format!("D{i}") }
 }
 

@@ -51,11 +51,14 @@ pub fn merge(dirs: &[std::path::PathBuf], out: &Path) {
             // name, parameters and result, receiver convention, forwarded arguments, flags
             let ((name, target), head, me, args, flags) = (g[0].split_once(':').unwrap_or((&g[0], &g[0])), &g[1], &g[2], &g[3], &g[4]);
             let head = crate::facts::subst(head, "Self", &n);
+            let name = if io { target } else { name };
             s.push_str(&format!("fn {}{name}{head} {{\n", if io { format!("{n}.") } else { String::new() }));
+            let ios = g.get(5).map_or("", |s| s.as_str());
             if me == "none" { s.push_str(&format!("rt.panic(\"{n}.{name} has no receiver\")\n}}\n")); continue; }
             s.push_str(if head.contains("me: Vec<") { "match rs.back(move me) {\n" } else { "match me {\n" });
-            for (v, _) in &t.impls {
-                let c = format!("x[0].{target}({args})");
+            let mark = |ty: &str| if ios.is_empty() { String::new() } else { format!("{}{}", crate::templ::MARK, crate::templ::encode(&format!("{ty}::{target}|{ios}"))) };
+            for (v, ty) in &t.impls {
+                let c = format!("x[0].{target}{}({args})", mark(ty));
                 let (fails, unit) = (flags.contains('f'), flags.contains('u'));
                 if me == "mut" {
                     let call = if fails { format!("let r = try {c}\nme = .{v}(move x)\nmatch r {{\n.Ok(r) => r\n.Err(e) => fail e\n}}") } else if unit { format!("{c}\nme = .{v}(move x)") } else { format!("let r = {c}\nme = .{v}(move x)\nr") };
@@ -64,7 +67,7 @@ pub fn merge(dirs: &[std::path::PathBuf], out: &Path) {
                 else { s.push_str(&format!(".{v}(x) => {c}{}\n", if fails { "?" } else { "" })); }
             }
             if head.contains("-> view ") {
-                let rec = if me == "mut" { format!("me.{name}({args})") } else { format!("me.{name}({args})") };
+                let rec = if me == "mut" { format!("me.{name}{}({args})", mark(&format!("{}.{n}", t.ns))) } else { format!("me.{name}{}({args})", mark(&format!("{}.{n}", t.ns))) };
                 let sfx = if flags.contains('f') { "?" } else { "" };
                 s.push_str(&format!(".Gone => {{ let _ = rt.panic<i32>(\"{n} used while it is out\"); {rec}{sfx} }}\n}}\n}}\n"));
             } else {

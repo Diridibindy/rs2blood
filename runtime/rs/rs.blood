@@ -811,6 +811,7 @@ pub fn rs.u64_is_multiple_of(a: u64, b: u64) -> bool { if b == 0 { a == 0 } else
 pub fn rs.i32_isqrt(x: i32) -> i32 { rs.i64_isqrt(x.to_i64()).to_i32() }
 pub fn rs.back<T>(move v: Vec<T>) -> T { rs.some(v.try_pop()) }
 pub fn rs.opt_vec<T>(move o: Option<T>) -> Vec<T> { match move o { .Some(x) => [move x], .None => [] } }
+pub fn rs.opt_sl<T>(mut o: Option<[T]>) -> Vec<[T]> { match o { .Some(s) => [s], .None => [] } }
 pub fn rs.opt_slice<T>(mut v: Vec<T>) -> Option<[T]> { if v.len() > 0 { .Some(v.slice_mut(0, 1)) } else { .None } }
 pub fn rs.pop<T>(mut v: Vec<T>) -> T { rs.some(v.try_pop()) }
 pub fn rs.u8_wrapping_add_signed(x: u8, rhs: i8) -> u8 { rs.u8_wrapping_add(x, rhs.to_u8()) }
@@ -1037,3 +1038,9 @@ pub fn rs.text_hash(s: str) -> u64 {
     for i in 0..s.len() { h = (h ^ s.byte(i).to_u64()).wrapping_mul(1099511628211u64) }
     h
 }
+
+/// `x` as a view: payloads of a large enum may be answered only out of one.
+pub fn rs.vw<T>(x: view T) -> view T { x }
+
+/// `s[a..b]` that can be written through.
+pub fn rs.sub_mut<T>(mut s: [T], a: u64, b: u64) -> [T] { s[a..b] }

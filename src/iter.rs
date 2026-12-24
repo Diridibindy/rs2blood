@@ -43,7 +43,7 @@ pub fn slice_of(v: &V, t: Ty<'_>) -> Option<String> {
     let i = crate::expr::open(&v.s);
     let (b, ix) = (&v.s[..i], &v.s[i + 1..v.s.len() - 1]);
     if ix.contains("..") { return None; }
-    Some(if v.seq == 1 { format!("{b}.slice_mut({ix}, {ix} + 1)") } else { format!("{b}[{ix}..{ix} + 1]") })
+    Some(if v.seq == 1 { format!("{b}.slice_mut({ix}, {ix} + 1)") } else { format!("rs.sub_mut(mut {b}, {ix}, {ix} + 1)") })
 }
 
 /// A borrowed item has to say so before a container takes it.
@@ -230,9 +230,13 @@ pub fn each<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, e: E<'tcx>, rev: bool, k: Sink<'_, '
         }
         "Iterator::step_by" => {
             let n = f.op(&args[0], true);
-            let (c, st) = (f.t("n"), f.t("step"));
-            f.emit(format!("let {st}: u64 = {}\nlet {c}: u64 = 0", n.at(1)));
-            each(f, r, rev, &mut |f, v| { f.emit(format!("{c} += 1\nif ({c} - 1) % {st} != 0 {{\ncontinue\n}}")); k(f, v) })
+            let st = f.t("step");
+            f.emit(format!("let {st}: u64 = {}", n.at(1)));
+            if !n.s.parse::<u64>().is_ok_and(|n| n > 0) { f.emit(format!("if {st} == 0 {{\nrt.panic<()>(\"assertion failed: step != 0\")\n}}")); }
+            if step_range(f, r, &st, k) { return; }
+            let left = f.t("left");
+            f.emit(format!("let {left}: u64 = 0"));
+            each(f, r, rev, &mut |f, v| { f.emit(format!("if {left} > 0 {{\n{left} -= 1\ncontinue\n}}\n{left} = {st} - 1")); k(f, v) })
         }
         "Iterator::take_while" => each(f, r, rev, &mut |f, v| { let v = name_v(f, v, "x"); let c = crate::call::call_fn(f, &args[0], vec![v.clone()]); f.emit(format!("if !({}) {{\nbreak\n}}", c.s)); k(f, v) }),
         "Iterator::skip_while" => { let s = f.t("skipping"); f.emit(format!("let {s} = true")); each(f, r, rev, &mut |f, v| { let v = name_v(f, v, "x"); let c = f.nested(|f| crate::call::call_fn(f, &args[0], vec![v.clone()])); f.emit(format!("if {s} && {} {{\ncontinue\n}}\n{s} = false", c.at(3))); k(f, v) }) }
@@ -493,6 +497,39 @@ fn into_iter<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, r: E<'tcx>, rt: Ty<'tcx>, rev: bool
     }
 }
 
+/// `(a..b).step_by(step)`: jumps from item to item. The next one is worked out before the body, so `continue` is safe,
+/// and only when it is still in the range, so nothing overflows.
+fn step_range<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, e: E<'tcx>, step: &str, k: Sink<'_, 'a, 'tcx>) -> bool {
+    let e = Fx::unblock(e);
+    if f.k(f.ety(e)) != K::Range { return false; }
+    let ty::Adt(a, args) = f.ety(e).peel_refs().kind() else { return false };
+    let name = f.cx.tcx.item_name(a.did());
+    let it = args.types().next().unwrap();
+    if !matches!(name.as_str(), "Range" | "RangeInclusive") || !it.is_integral() { return false; }
+    let incl = name.as_str() == "RangeInclusive";
+    let ts = f.ty(it);
+    if ts.ends_with("128") { return false; }
+    let ends = match e.kind { ExprKind::Struct(_, [a, b], _) => Some((a.expr, b.expr)), ExprKind::Call(_, [a, b]) if incl => Some((a, b)), _ => None };
+    let (lo, hi) = match ends {
+        Some((a, b)) => (f.op(a, true).at(1), f.op(b, true).at(1)),
+        None => { let v = f.ex(e, false); (format!("{}.start", v.post()), format!("{}.end", v.post())) }
+    };
+    let (at, end, more) = (f.t("at"), f.t("end"), f.t("more"));
+    let l = f.next_label.take();
+    let n = f.hint.take().unwrap_or_else(|| f.t("i"));
+    f.emit(format!("let {at}: {ts} = {lo}\nlet {end}: {ts} = {hi}\nlet {more} = {at} {} {end}", if incl { "<=" } else { "<" }));
+    // How far the end is, as an unsigned number: the plain difference may not fit a signed type.
+    let wide = if ts.ends_with("64") { ts.clone() } else { "i64".to_string() };
+    let up = |x: &str| if wide == ts { x.to_string() } else { format!("{x}.to_i64()") };
+    let left = match wide.as_str() { "u64" => format!("{end} - {at}"), _ if wide == ts => format!("{end}.wrapping_sub({at}).to_u64()"), _ => format!("({} - {}).to_u64()", up(&end), up(&at)) };
+    let next = match wide.as_str() { "u64" => format!("{at} + {step}"), _ if wide == ts => format!("{at}.wrapping_add({step}.to_i64())"), _ => format!("({} + {step}.to_i64()).to_{ts}()", up(&at)) };
+    f.in_loop(l, format!("while {more}"), |f| {
+        f.emit(format!("let {n}: {ts} = {at}\nif {left} {} {step} {{\n{at} = {next}\n}} else {{\n{more} = false\n}}", if incl { ">=" } else { ">" }));
+        k(f, V::place(n))
+    });
+    true
+}
+
 /// Something that is not an adapter: a range, or a materialised iterator value.
 fn source<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, e: E<'tcx>, rev: bool, k: Sink<'_, 'a, 'tcx>) {
     let t = f.ety(e);
@@ -685,7 +722,7 @@ fn bind_loop<'tcx>(f: &mut Fx<'_, 'tcx>, p: &'tcx hir::Pat<'tcx>, v: V) {
         if !v.parts.is_empty() { crate::pat::conds(f, p, &v); return; }
         let t = f.cx.norm(f.tr.node_type(id), f.env);
         let name = f.cx.var_name(n.as_str());
-        if v.s != name && (f.copy(t) || m.1.is_mut()) && !t.ref_mutability().is_some_and(|m| m.is_mut()) { f.emit(format!("let {name} = {}{}", if f.copy(t) { "" } else { "move " }, v.at(1))); f.declare(id, n.as_str(), false); return; }
+        if v.s != name && (f.copy(t) || m.1.is_mut()) && !t.ref_mutability().is_some_and(|m| m.is_mut()) { let ts = if t.is_ref() { format!(": {}", f.ty(t)) } else { String::new() }; f.emit(format!("let {name}{ts} = {}{}", if f.copy(t) { "" } else { "move " }, v.at(1))); f.declare(id, n.as_str(), ts == ": view str"); return; }
     }
     if let PatKind::Ref(q, ..) = p.kind { return bind_loop(f, q, v); }
     let c = crate::pat::conds(f, p, &v);

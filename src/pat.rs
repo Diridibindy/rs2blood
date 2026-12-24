@@ -298,9 +298,17 @@ fn busy<'tcx>(f: &Fx<'_, 'tcx>, g: E<'tcx>) -> bool {
 
 fn has_slice(p: &Pat<'_>) -> bool { let mut r = false; p.walk(|p| { if matches!(p.kind, PatKind::Slice(..)) || matches!(p.kind, PatKind::Expr(e) if matches!(e.kind, hir::PatExprKind::Lit { lit, .. } if matches!(lit.node, rustc_ast::LitKind::ByteStr(..)))) { r = true; } true }); r }
 
+/// `&rc` where a `&T` is wanted.
+fn through_rc<'tcx>(f: &Fx<'_, 'tcx>, e: E<'tcx>) -> bool {
+    let mut t = f.ety(e);
+    for a in f.tr.expr_adjustments(e) { if matches!(a.kind, ty::adjustment::Adjust::Deref(_)) && f.k(t) == K::Rc { return true; } t = a.target; }
+    false
+}
+
 /// Removes the borrow and `as_ref`-style wrappers a scrutinee does not need in Blood.
 pub fn strip<'tcx>(f: &Fx<'_, 'tcx>, e: E<'tcx>) -> E<'tcx> {
     let e = Fx::unblock(e);
+    if matches!(e.kind, ExprKind::AddrOf(..)) && through_rc(f, e) { return e; }
     match e.kind {
         ExprKind::AddrOf(_, _, x) => strip(f, x),
         ExprKind::Unary(hir::UnOp::Deref, x) if f.k(f.ety(x)) != K::Rc => strip(f, x),
@@ -342,7 +350,7 @@ fn is_opt_mut_ref<'tcx>(f: &Fx<'_, 'tcx>, x: E<'tcx>) -> bool {
 /// Whether testing this `let` condition takes a value out of its place first.
 pub fn lends<'tcx>(f: &Fx<'_, 'tcx>, c: E<'tcx>) -> bool {
     let ExprKind::Let(l) = c.kind else { return false };
-    if is_opt_mut_ref(f, strip(f, l.init)) { return false; }
+    if is_opt_mut_ref(f, strip(f, l.init)) && !crate::slot::slot_probe(f, l.init) { return matches!(strip(f, l.init).kind, ExprKind::MethodCall(..) | ExprKind::Call(..)); }
     if crate::slot::slot_probe(f, l.init) { return !crate::slot::is_tried(f, l.init); }
     mutating(f, l.pat) || as_mut(f, l.init, l.pat)
 }
@@ -753,7 +761,7 @@ pub fn let_pat<'tcx>(f: &mut Fx<'_, 'tcx>, p: P<'tcx>, init: E<'tcx>) {
         PatKind::Tuple(ps, dd) if dd.as_opt_usize().is_none() => {
             let x = strip(f, init);
             if let ExprKind::Tup(es) = x.kind {
-                if es.len() == ps.len() && ps.iter().all(|p| matches!(p.kind, PatKind::Binding(..) | PatKind::Wild)) {
+                if es.len() == ps.len() && ps.iter().all(|p| matches!(p.kind, PatKind::Binding(..) | PatKind::Wild)) && !rebound(ps, es) {
                     // Separate lets read the old values only if no name is reused.
                     let mut names: Vec<String> = vec![];
                     let mut binds = vec![];
@@ -800,6 +808,22 @@ pub fn let_pat<'tcx>(f: &mut Fx<'_, 'tcx>, p: P<'tcx>, init: E<'tcx>) {
     }
 }
 
+/// `let (x, y) = (min(x, y), max(x, y))`: a later element reads the old value of a name an earlier one binds.
+pub fn rebound<'tcx>(ps: &[Pat<'tcx>], es: &'tcx [hir::Expr<'tcx>]) -> bool {
+    struct S<'a> { names: &'a [rustc_span::Symbol], hit: bool }
+    impl<'v> hir::intravisit::Visitor<'v> for S<'_> {
+        fn visit_path(&mut self, p: &hir::Path<'v>, _: HirId) { if let (rustc_hir::def::Res::Local(_), [s]) = (p.res, p.segments) { self.hit |= self.names.contains(&s.ident.name); } }
+    }
+    let mut names = vec![];
+    for (p, e) in ps.iter().zip(es) {
+        let mut s = S { names: &names, hit: false };
+        hir::intravisit::Visitor::visit_expr(&mut s, e);
+        if s.hit { return true; }
+        p.each_binding(|_, _, _, n| names.push(n.name));
+    }
+    false
+}
+
 /// A stub that stands for a writable slice has to own its item.
 fn held_todo(s: String) -> String {
     let Some(r) = s.strip_prefix("rt.todo<[") else { return s };
@@ -807,6 +831,7 @@ fn held_todo(s: String) -> String {
 }
 
 fn let_name<'tcx>(f: &mut Fx<'_, 'tcx>, id: HirId, name: &str, t: Ty<'tcx>, init: E<'tcx>) {
+    if let ExprKind::Path(hir::QPath::Resolved(_, p)) = strip(f, init).kind { if let rustc_hir::def::Res::Local(from) = p.res { if let Some(d) = f.dyn_names.get(&from).cloned() { f.dyn_names.insert(id, d); } } }
     let i = Fx::unblock(init);
     if let ExprKind::Closure(c) = i.kind { f.closures.insert(id, c); return; }
     if f.k(t) == K::Iter {

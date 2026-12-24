@@ -71,7 +71,8 @@ pub fn ours<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>, d: DefId) -> String {
                 let at = tcx.opt_associated_item(target_d).is_some_and(|a| a.is_method()) as usize;
                 out.insert(at.min(out.len()), "mut cx".into());
             }
-            return format!("{mname}({})", out.join(", "));
+            let mk = crate::templ::mark(f, target_d, target_args, &args, "", Some(&mname));
+            return format!("{mname}{mk}({})", out.join(", "));
         }
     }
     let over = f.recv_over.take();
@@ -86,9 +87,28 @@ pub fn ours<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>, d: DefId) -> String {
     for (i, a) in args.iter().enumerate() {
         if method && i == 0 || half.is_some() { continue; }
         if kept.get(i) == Some(&true) { let s = f.val(a, false); out.push(format!("mut {s}")); continue; }
+        if let Some(s) = into_dyn(f, a, d, i, inputs[i]) { out.push(s); continue; }
         out.push(arg_in(f, a, inputs.get(i).copied(), Some(d)));
     }
+    // The callee holds `cx`: what another argument reads out of it, or computes with it, comes first.
+    if f.cx.needs_cx.borrow().contains(&d) && half.is_none() {
+        for (j, s) in out.iter_mut().enumerate() {
+            let t = inputs[j + method as usize];
+            if s.starts_with("mut ") || s.starts_with("{ ") || !(s.contains("cx.rc_") || s.contains("mut cx") || s.starts_with("cx.")) || f.cx.callable(t).is_some() { continue; }
+            let env = ty::TypingEnv::non_body_analysis(tcx, d);
+            if !t.is_ref() && f.cx.ty(t, env).contains("view ") || matches!(t.kind(), ty::Ref(_, u, _) if matches!(u.kind(), ty::Slice(_) | ty::Dynamic(..))) { continue; }
+            let own = t.is_ref();
+            let v = s.strip_prefix("move ").unwrap_or(s).to_string();
+            let n = f.t("a");
+            let v = if own && !v.starts_with("rs.own(") { format!("rs.own({v})") } else { v };
+            let m = if own || f.cx.is_copy(t, env) { "" } else { "move " };
+            if f.no_let { *s = format!("{m}{{\nlet {n} = {v}\n{n}\n}}"); continue; }
+            f.emit(format!("let {n} = {v}"));
+            *s = format!("{m}{n}");
+        }
+    }
     let sfx = half.as_ref().map_or("", |h| h.0);
+    let mk = crate::templ::mark(f, d, nargs, &args, sfx, None);
     let cx = f.cx.needs_cx.borrow().contains(&d);
     if cx { let at = if !method && tcx.opt_associated_item(d).is_some_and(|a| a.is_method()) { 1 } else { 0 }; out.insert(at, "mut cx".into()); }
     // Type arguments nothing else can fix.
@@ -115,7 +135,8 @@ pub fn ours<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>, d: DefId) -> String {
         if cx && recv.starts_with("cx.rc_") && f.cx.by_handle(d) {
             if let Some((_, h)) = crate::facts::handle_of(&crate::facts::writable(&recv)) {
                 out.insert(0, h);
-                return format!("{}_h{targs}({})", f.cx.qual(d), out.join(", "));
+                let mk = if mk.is_empty() { mk } else { crate::templ::mark(f, d, nargs, &args, "_h", None) };
+                return format!("{}_h{mk}{targs}({})", f.cx.qual(d), out.join(", "));
             }
         }
         // A trait object leaves its slot for the call, like `&mut self`.
@@ -126,13 +147,13 @@ pub fn ours<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>, d: DefId) -> String {
         let global = if cx && out_of.is_none() && recv.starts_with("cx.") && !recv.starts_with("cx.rc_") { Some(match recv.strip_suffix("[0]") { Some(b) => (b.to_string(), "own_t[0]"), None => (recv.clone(), "own_t") }) } else { None };
         let recv = if let Some(g) = &global { g.1.to_string() } else if out_of.is_some() { "own_t[0]".to_string() } else { recv };
         let mut n = f.cx.name(d).1.rsplit('.').next().unwrap().to_string();
-        if tcx.trait_of_assoc(d).is_some() && !matches!(f.aty(r).peel_refs().kind(), ty::Dynamic(..)) && f.cx.ours(d) && crate::items::poly(f.cx, d) {
+        if tcx.trait_of_assoc(d).is_some() && f.cx.ours(d) && crate::items::poly(f.cx, d) && (!matches!(f.aty(r).peel_refs().kind(), ty::Dynamic(..)) || f.cx.io_trait(tcx.trait_of_assoc(d).unwrap())) {
             n = crate::cx::cap_ident(&format!("{n}{}", f.cx.poly_suffix(d)));
         }
-        let n = n + sfx;
+        let n = n + sfx + &mk;
         if tcx.trait_of_assoc(d).is_none() && !matches!(f.aty(r).peel_refs().kind(), ty::Adt(a, _) if f.cx.ours(a.did())) && !is_trait {
             out.insert(0, recv);
-            return format!("{}{sfx}{targs}({})", f.cx.qual(d), out.join(", "));
+            return format!("{}{sfx}{mk}{targs}({})", f.cx.qual(d), out.join(", "));
         }
         let s = format!("{recv}.{n}{targs}({})", out.join(", "));
         if let Some((g, _)) = global {
@@ -177,8 +198,8 @@ pub fn ours<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>, d: DefId) -> String {
         }
     } else { f.cx.qual(d) };
     // Inside `T.name` the bare `name` would mean itself.
-    let name = format!("{name}{sfx}");
-    let name = if !name.contains('.') && f.cx.cur_fn.borrow().ends_with(&format!(".{name}")) { let (ns, n) = f.cx.name(d); format!("{ns}.{n}{sfx}") } else { name };
+    let name = format!("{name}{sfx}{mk}");
+    let name = if !name.contains('.') && f.cx.cur_fn.borrow().ends_with(&format!(".{name}")) { let (ns, n) = f.cx.name(d); format!("{ns}.{n}{sfx}{mk}") } else { name };
     // A static handed to a callee that holds `cx` steps out of it first.
     if cx && out.len() > 1 && !inputs.is_empty() && inputs[0].is_ref() {
         let (at, own) = if out[0] == "mut cx" { (1, "own_t") } else { (0, "own_t") };
@@ -194,6 +215,22 @@ pub fn ours<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>, d: DefId) -> String {
         }
     }
     format!("{name}{targs}({})", out.join(", "))
+}
+
+/// A value handed to a parameter that keeps its `&dyn Trait`: it goes in as the trait's enum.
+fn into_dyn<'tcx>(f: &mut Fx<'_, 'tcx>, a: E<'tcx>, d: DefId, i: usize, want: Ty<'tcx>) -> Option<String> {
+    let ty::Ref(_, u, m) = want.kind() else { return None };
+    let tr = f.cx.dyn_trait(u)?;
+    if !f.cx.keeps_dyn(d, i) || !f.cx.generics(tr).is_empty() { return None; }
+    let x = crate::pat::strip(f, a);
+    let t = f.ety(x).peel_refs();
+    if matches!(t.kind(), ty::Dynamic(..)) || matches!(t.kind(), ty::Adt(_, b) if b.types().next().is_some_and(|t| matches!(t.kind(), ty::Dynamic(..)))) { return None; }
+    if m.is_mut() { let s = f.mut_val(a, u, true); return Some(match s.strip_suffix(".slice_mut(0, 1)") { Some(l) => format!("mut {l}[0]"), None => format!("mut {s}") }); }
+    let v = f.ex(x, true);
+    let (n, dt) = (f.t("dyn"), f.ty(u));
+    let vn = f.cx.dyn_variant(t, f.env);
+    f.emit(format!("let {n}: {dt} = {dt}.{vn}([{}])", own(&v)));
+    Some(n)
 }
 
 trait HasSelf { fn has_self(&self) -> bool; }
@@ -422,7 +459,8 @@ pub fn lift_fn<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>, d: DefId, to: (String, St
         let method = f.cx.tcx.opt_associated_item(d).is_some_and(|a| a.is_method());
         let mut a = pass.clone();
         if f.cx.needs_cx.borrow().contains(&d) { a.insert(if method { 1 } else { 0 }, "mut cx".into()); }
-        let s = format!("{}({})", f.cx.qual(d), a.join(", "));
+        let mk = crate::templ::mark_value(f, d);
+        let s = format!("{}{mk}({})", f.cx.qual(d), a.join(", "));
         if f.cx.fails_of(f.cx.sig(d).output()).is_some() { format!("try {s}") } else { s }
     } else {
         let k = f.cx.short(d);
@@ -620,7 +658,8 @@ pub fn call_fn<'tcx>(f: &mut Fx<'_, 'tcx>, func: E<'tcx>, args: Vec<V>) -> V {
                 if f.cx.ours(d) {
                     let mut a: Vec<String> = args.iter().zip(sig.inputs()).map(|(a, t)| { let p = f.cx.param(*t, Some(d), f.env); if p.mode == "mut" || p.mode == "move" && a.place { format!("{} {}", p.mode, a.s) } else { a.s.clone() } }).collect();
                     if f.cx.needs_cx.borrow().contains(&d) { let at = f.cx.tcx.opt_associated_item(d).is_some_and(|a| a.is_method()) as usize; a.insert(at, "mut cx".into()); }
-                    let s = format!("{}({})", f.cx.qual(d), a.join(", "));
+                    let mk = crate::templ::mark_value(f, d);
+                    let s = format!("{}{mk}({})", f.cx.qual(d), a.join(", "));
                     return if f.cx.fails_of(f.cx.fn_out(d)).is_some() { V::bin(format!("try {s}"), 0) } else { V::atom(s) };
                 }
                 let k = f.cx.short(d);
@@ -634,6 +673,7 @@ pub fn call_fn<'tcx>(f: &mut Fx<'_, 'tcx>, func: E<'tcx>, args: Vec<V>) -> V {
                     ("f32::max" | "f32::min" | "f64::max" | "f64::min", Some(_)) if args.len() == 2 => return V::atom(format!("{}.{}({})", args[0].post(), k.rsplit("::").next().unwrap(), args[1].s)),
                     _ => {}
                 }
+                if matches!(k.as_str(), "From::from" | "Into::into") && args.len() == 1 && matches!(f.k(own), K::Str | K::Vec) && f.ety(x).fn_sig(f.cx.tcx).skip_binder().inputs()[0].is_ref() { return V::atom(format!("rs.own({})", args[0].s)); }
                 if let Some(v) = crate::stdmap::by_value(f, &k, &args) { return v; }
                 return f.todo(format!("std function as value: {k}"), func);
             }
