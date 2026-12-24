@@ -275,9 +275,35 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
                 if discard && v.place { return; }
                 if discard { self.emit(format!("let _ = {}", v.s)); } else { self.emit(v.s); }
             }
-            Dst::Val => { let s = self.val(e, true); if s != "()" { self.emit(s); } else { self.emit("()"); } }
+            Dst::Val => {
+                let s = self.val(e, true);
+                if t.is_never() && !s.starts_with("rt.panic") && !s.starts_with("rt.todo") && !s.starts_with("return") {
+                    if !s.is_empty() && s != "()" { self.emit(s); }
+                    self.emit(self.diverge());
+                    return;
+                }
+                if s != "()" { self.emit(s); } else { self.emit("()"); }
+            }
             Dst::Ret => self.ret_tail(e, false),
         }
+    }
+
+    /// A diverging expression (`!`) after a `-> !` call so Blood unifies it with any expected type.
+    pub fn diverge(&self) -> String {
+        if !matches!(self.ret, Ret::Closure | Ret::Inline(_)) && self.restores.is_empty() && self.opens.is_empty() {
+            if let Ret::Fails(_) = self.ret {
+                if self.cx.fails_of(self.ret_ty).is_some_and(|(ok, _)| ok.is_unit()) { return "return".into(); }
+                return "return rt.panic(\"diverged\")".into();
+            }
+            let unit_ret = self.ret_ty.is_unit() || self.ret_ty.is_never() || matches!(self.ret, Ret::Fmt | Ret::Me);
+            if unit_ret { return "return".into(); }
+            let rts = self.ty(self.ret_ty);
+            if !rts.starts_with("view ") && !rts.starts_with('[') && !rts.is_empty() {
+                return format!("return rt.panic<{rts}>(\"diverged\")");
+            }
+            return "return rt.panic(\"diverged\")".into();
+        }
+        "rt.panic(\"diverged\")".into()
     }
 
     /// A value already translated leaves the function.

@@ -297,7 +297,7 @@ pub fn arg<'tcx>(f: &mut Fx<'_, 'tcx>, a: E<'tcx>, want: Option<Ty<'tcx>>, owner
                     return format!("rs.own({s})");
                 }
                 if s.chars().all(|c| c.is_alphanumeric() || c == '_') {
-                    return format!("move {s}");
+                    return if f.copy(f.aty(a)) { format!("{s}.clone()") } else { format!("move {s}") };
                 }
             }
             s
@@ -512,7 +512,12 @@ pub fn value<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>) -> V {
     if t.is_unit() || t.is_never() {
         f.tail(e, crate::fx::Dst::Unit);
         // A closing panic is the value, so that it takes the type its place needs.
-        if t.is_never() { if let Some(l) = f.lines.last().and_then(|l| l.strip_prefix("rt.panic<()>(")) { let v = V::atom(format!("rt.panic({l}")); f.lines.pop(); return v; } }
+        if t.is_never() {
+            if let Some(l) = f.lines.last().and_then(|l| l.strip_prefix("rt.panic<()>(")) { let v = V::atom(format!("rt.panic({l}")); f.lines.pop(); return v; }
+            if !f.lines.last().is_some_and(|l| l.starts_with("return") || l.starts_with("break") || l.starts_with("continue") || l.starts_with("fail ")) {
+                return V::atom(f.diverge());
+            }
+        }
         return V::atom("()");
     }
     let v = f.ex(e, false);

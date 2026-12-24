@@ -222,7 +222,11 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         // `Some(text)` keeps its own text too.
         if self.cx.kind(t) == K::Opt { if let ExprKind::Call(c, [x]) = Self::unblock(e).kind { if matches!(c.kind, ExprKind::Path(QPath::Resolved(_, p)) if matches!(p.res, Res::Def(DefKind::Ctor(..), _))) && self.ety(c).is_fn() && self.aty(x).is_ref() && matches!(self.k(self.aty(x)), K::Str | K::Slice) { return format!(".Some({})", self.stored(x, typed)); } } }
         if self.cx.kind(t) == K::Opt && self.ty(t) == "Option<view str>" { let v = self.ex(e, true); return if v.s == ".None" || v.s.ends_with(".next()") { v.s } else { format!("rs.opt_own({})", v.s) }; }
-        self.val(e, typed)
+        let s = self.val(e, typed);
+        if matches!(t.kind(), ty::Param(_)) && self.copy(t) && self.cx.conv_bound(t, self.owner).is_none() && self.cx.fn_bound(t, self.owner).is_none() && !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_') && !s.chars().next().unwrap().is_ascii_digit() {
+            return format!("{s}.clone()");
+        }
+        s
     }
 
     /// The expression with its automatic dereferences applied.
@@ -313,7 +317,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
     fn deref(&mut self, v: V, t: Ty<'tcx>, e: E<'tcx>) -> V {
         match self.cx.kind(t) {
             K::Box if crate::types::is_writer(self.cx, t) => v,
-            K::Box if !matches!(self.ty(t).as_str(), "str") && self.ty(t).starts_with("Vec<") => V { seq: 1, ..V::place(format!("{}[0]", v.post())) },
+            K::Box if !matches!(self.ty(t.peel_refs()).as_str(), "str") && self.ty(t.peel_refs()).starts_with("Vec<") => V { seq: 1, ..V::place(format!("{}[0]", v.post())) },
             K::Rc | K::Weak => { let _ = e; let a = self.cx.arena(t, self.env); V::place(format!("cx.{a}.at({})", v.s)).viewed() }
             K::Other if matches!(t.kind(), ty::Adt(a, _) if self.cx.ours(a.did())) => {
                 if let Some(n) = self.cx.deref_field(t) {
@@ -423,7 +427,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
             ExprKind::Match(s, arms, hir::MatchSource::Normal | hir::MatchSource::Postfix) => { let s = crate::pat::match_text(self, s, arms, if self.ety(e).is_unit() { Dst::Unit } else { Dst::Val }, e); V::bin(s, 0) }
             ExprKind::Block(b, None) => {
                 if b.stmts.is_empty() { if let Some(x) = b.expr { return self.ex(x, typed); } }
-                let d = if self.ety(e).is_unit() || self.ety(e).is_never() { Dst::Unit } else { Dst::Val };
+                let d = if self.ety(e).is_unit() { Dst::Unit } else { Dst::Val };
                 let s = self.body(|f| f.block(b, d));
                 V::bin(format!("{{\n{s}\n}}"), 0)
             }
@@ -1015,7 +1019,11 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
                 self.lines.extend(sl.pre);
                 return V { seq: sl.seq, ..V::place(sl.place) };
             }
-            let v = self.ex(inner, false);
+            let mut v = self.ex(inner, false);
+            if v.s.starts_with("rs.own(") {
+                let ts = self.ty(t);
+                if !ts.contains("view ") && !ts.starts_with('[') { v.s = v.s.replacen("rs.own(", &format!("rs.own<{ts}>("), 1); }
+            }
             let v = named(self, v);
             let mv = v.place && !self.copy(t);
             let view = self.ty(self.ety(e)).starts_with("view ");
@@ -1031,7 +1039,15 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         if same && inline.is_none() && self.restores.is_empty() {
             if crate::lend::mut_out(self.cx, t).is_some() { }
             else if fails { if let Some(s) = crate::call::fails_call(self, inner) { if let Some(n) = s.strip_prefix(crate::call::DONE) { return V::atom(format!("(move {n})?")); } return V::atom(format!("{}?", q(s))); } }
-            else { let v = self.ex(inner, false); let v = named(self, v); return V::atom(format!("{}?", if v.place && !self.copy(t) { format!("(move {})", v.s) } else { q(v.post()) })); }
+            else {
+                let mut v = self.ex(inner, false);
+                if v.s.starts_with("rs.own(") {
+                    let ts = self.ty(t);
+                    if !ts.contains("view ") && !ts.starts_with('[') { v.s = v.s.replacen("rs.own(", &format!("rs.own<{ts}>("), 1); }
+                }
+                let v = named(self, v);
+                return V::atom(format!("{}?", if v.place && !self.copy(t) { format!("(move {})", v.s) } else { q(v.post()) }));
+            }
         }
         let v = self.ex(inner, false);
         if v.seq == 8 {

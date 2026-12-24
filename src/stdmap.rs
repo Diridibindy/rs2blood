@@ -369,7 +369,7 @@ fn special<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, c: &Call<'tcx>, k: &str, unused: bool
             let v = f.ex(x, true);
             // `Cow::into_owned` on a fresh value has nothing left to copy.
             if k == "str::into_owned" && !v.place && !v.view { return Some(v); }
-            return Some(clone_v(f, v, t));
+            return Some(clone_v(f, v, f.ety(x)));
         }
         "Clone::clone_from" => { let l = f.lhs(c.r()); let x = crate::pat::strip(f, &args[0]); let v = f.ex(x, true); let v = if v.place || v.view { clone_v(f, v, f.ety(x)) } else { v }; return Some(V::bin(format!("{l} = {}", v.s), 0)); }
         "ToString::to_string" => {
