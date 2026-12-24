@@ -114,6 +114,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         let p = { let mut p = p; while let PatKind::Ref(q, ..) | PatKind::Deref(q) = p.kind { p = q; } p };
         if matches!(p.kind, PatKind::Wild | PatKind::Binding(..)) || !crate::pat::mutating(self, p) && !crate::pat::names_mut(self, p) { return Some(crate::pat::conds(self, p, v)); }
         let t = match t.kind() { ty::Ref(_, u, _) => u, _ => t };
+        let t = { let mut t = t; while self.cx.kind(t) == K::Guard { let ty::Adt(_, a) = t.kind() else { break }; t = a.types().last()?; } t };
         let (d, name, var, subs) = crate::pat::parts(self, p)?;
         let ty::Adt(adt, args) = t.kind() else { return None };
         let vd = crate::pat::variant(self, d);
@@ -240,7 +241,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
     pub fn mut_val(&mut self, e: E<'tcx>, u: Ty<'tcx>, typed: bool) -> String {
         if let (Some(_), ExprKind::If(..) | ExprKind::Match(..) | ExprKind::Block(..)) = (&self.choice, &Fx::unblock(e).kind) { return self.ex(e, typed).at(1); }
         let (v, t) = self.mut_place(e, typed);
-        let wrap = if self.cx.dyn_trait(u).is_some() && !matches!(t.kind(), ty::Dynamic(..)) { if let (K::Box, true) = (self.cx.kind(t), matches!(t.kind(), ty::Adt(_, a) if a.types().next().is_some_and(|t| matches!(t.kind(), ty::Dynamic(..))))) { None } else { Some(u) } } else { None };
+        let wrap = if self.cx.dyn_trait(u).is_some_and(|d| self.cx.sole(d).is_none()) && !matches!(t.kind(), ty::Dynamic(..)) { if let (K::Box, true) = (self.cx.kind(t), matches!(t.kind(), ty::Adt(_, a) if a.types().next().is_some_and(|t| matches!(t.kind(), ty::Dynamic(..))))) { None } else { Some(u) } } else { None };
         if self.choice.is_some() { return self.choose(e, v, t); }
         if !v.place { return if wrap.is_some() { self.todo("mutable reference as dyn Trait", e).s } else { v.s }; }
         if wrap.is_none() {
@@ -450,7 +451,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         }
         let want = self.aty(e);
         let (v, t) = self.mut_place(e, true);
-        if let ty::Ref(_, u, _) = want.kind() { if matches!(u.kind(), ty::Dynamic(..)) && !matches!(t.kind(), ty::Dynamic(..)) && self.cx.kind(t) != K::Box { let v = self.todo("mutable reference as dyn Trait", e); self.emit(format!("let _ = {}", v.s)); return self.exit(0, "return rt.panic(\"dyn\")".into()); } }
+        if let ty::Ref(_, u, _) = want.kind() { if matches!(u.kind(), ty::Dynamic(..)) && !matches!(t.kind(), ty::Dynamic(..)) && self.cx.kind(t) != K::Box && self.cx.dyn_trait(u).is_none_or(|d| self.cx.sole(d).is_none()) { let v = self.todo("mutable reference as dyn Trait", e); self.emit(format!("let _ = {}", v.s)); return self.exit(0, "return rt.panic(\"dyn\")".into()); } }
         self.half_leaf(h, v, t, some, e)
     }
 

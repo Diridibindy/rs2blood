@@ -850,6 +850,7 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
                 if g.is_empty() && !has_lt { self.cx.dyns.borrow_mut().insert(self.cx.abs(|| format!("impl\t{}\t{}\t{st_abs}", self.cx.qual(tr.def_id), self.cx.dyn_variant(st, env)))); }
                 // `String`/`&str`, `u128`/`u64`, and distinct std iterators mapping to `rs.Iter` share one Blood impl.
                 let tr_abs = self.cx.abs(|| self.cx.qual(tr.def_id));
+                self.cx.impl_rows.borrow_mut().insert(format!("{tr_abs}\t{}\n", if !st_abs.contains("<") { &st_abs } else { "-" }));
                 let st_head = st_abs.split('<').next().unwrap_or(&st_abs);
                 if !self.impls.insert(format!("{tr_abs} for {st_head}")) { return; }
                 let s = format!("impl{g} {} for {} {{\n{}\n}}", self.cx.trait_text(tr, env), st_blood, out.join("\n"));
@@ -951,6 +952,7 @@ fn dyn_param<'tcx>(cx: &Cx<'tcx>, p: crate::types::Param, t: Ty<'tcx>, i: usize,
     let ty::Ref(_, u, _) = t.kind() else { return p };
     let Some(d) = cx.dyn_trait(u) else { return p };
     let ty::Dynamic(preds, _) = u.kind() else { return p };
+    if let Some(s) = cx.sole(d) { return crate::types::Param { mode: p.mode, ty: s }; }
     let ts: Vec<String> = preds.principal().map(|x| x.skip_binder().args.types().map(|t| cx.ty(t, ty::TypingEnv::fully_monomorphized())).collect()).unwrap_or_default();
     dg.push(format!("D{i}: {}{}", cx.qual(d), if ts.is_empty() { String::new() } else { format!("<{}>", ts.join(", ")) }));
     crate::types::Param { mode: p.mode, ty: format!("D{i}") }

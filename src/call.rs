@@ -94,7 +94,7 @@ pub fn ours<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>, d: DefId) -> String {
     // Type arguments nothing else can fix.
     let targs = {
         let g = tcx.generics_of(d);
-        let ids: Vec<Ty<'tcx>> = g.own_params.iter().filter(|p| matches!(p.kind, ty::GenericParamDefKind::Type { .. })).map(|p| Ty::new_param(tcx, p.index, p.name)).filter(|t| f.cx.fn_bound(*t, d).is_none() && f.cx.conv_bound(*t, d).is_none()).collect();
+        let ids: Vec<Ty<'tcx>> = g.own_params.iter().filter(|p| matches!(p.kind, ty::GenericParamDefKind::Type { .. })).map(|p| Ty::new_param(tcx, p.index, p.name)).filter(|t| f.cx.fn_bound(*t, d).is_none() && f.cx.conv_bound(*t, d).is_none() && f.cx.sole_param(*t, d).is_none()).collect();
         let denv = ty::TypingEnv::non_body_analysis(tcx, d);
         let ib: Vec<String> = inputs.iter().map(|i| f.cx.ty(*i, denv)).collect();
         let loose = ids.iter().any(|t| {
@@ -126,7 +126,7 @@ pub fn ours<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>, d: DefId) -> String {
         let global = if cx && out_of.is_none() && recv.starts_with("cx.") && !recv.starts_with("cx.rc_") { Some(match recv.strip_suffix("[0]") { Some(b) => (b.to_string(), "own_t[0]"), None => (recv.clone(), "own_t") }) } else { None };
         let recv = if let Some(g) = &global { g.1.to_string() } else if out_of.is_some() { "own_t[0]".to_string() } else { recv };
         let mut n = f.cx.name(d).1.rsplit('.').next().unwrap().to_string();
-        if tcx.trait_of_assoc(d).is_some() && !matches!(f.aty(r).peel_refs().kind(), ty::Dynamic(..)) && f.cx.ours(d) && crate::items::poly(f.cx, d) {
+        if tcx.trait_of_assoc(d).is_some() && (!matches!(f.aty(r).peel_refs().kind(), ty::Dynamic(..)) || f.cx.sole_recv(f.aty(r))) && f.cx.ours(d) && crate::items::poly(f.cx, d) {
             n = crate::cx::cap_ident(&format!("{n}{}", f.cx.poly_suffix(d)));
         }
         let n = n + sfx;
@@ -161,6 +161,9 @@ pub fn ours<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>, d: DefId) -> String {
                 let t = f.cx.norm(f.inst_ty(t), f.env);
                 if t.has_self() {
                     format!("Self.{}", f.cx.name(d).1.rsplit('.').next().unwrap())
+                } else if f.cx.sole_recv(t) {
+                    let n = f.cx.name(d).1.rsplit('.').next().unwrap().to_string();
+                    format!("{}.{}", f.ty(t), if crate::items::poly(f.cx, d) { crate::cx::cap_ident(&format!("{n}{}", f.cx.poly_suffix(d))) } else { n })
                 } else if matches!(t.kind(), ty::Adt(a, _) if f.cx.ours(a.did())) {
                     format!("{}.{}", f.ty(t), f.cx.name(d).1.rsplit('.').next().unwrap())
                 } else if tcx.associated_item(d).is_method() && !out.is_empty() && !matches!(t.kind(), ty::Param(_)) {

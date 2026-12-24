@@ -915,7 +915,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         let Some(d) = self.tr.type_dependent_def_id(e.hir_id) else { return self.todo("unresolved method", e) };
         if self.cx.ours(d) {
             let rtk = self.aty(r).peel_refs().kind();
-            if self.cx.tcx.trait_of_assoc(d).is_some() && (matches!(rtk, ty::Param(_)) && crate::items::poly(self.cx, d) || matches!(rtk, ty::Dynamic(..)) && !crate::items::own_generics(self.cx, d).is_empty()) {
+            if self.cx.tcx.trait_of_assoc(d).is_some() && !self.cx.sole_recv(self.aty(r)) && (matches!(rtk, ty::Param(_)) && crate::items::poly(self.cx, d) || matches!(rtk, ty::Dynamic(..)) && !crate::items::own_generics(self.cx, d).is_empty()) {
                 return self.todo(format!("poly trait method {}", self.cx.tcx.def_path_str(d)), e);
             }
             return self.ours_v(e, d);

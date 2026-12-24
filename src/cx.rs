@@ -55,6 +55,10 @@ pub struct Cx<'tcx> {
     pub adopted: HashMap<String, HashMap<String, (bool, bool)>>,
     /// Single items written by hand in `tools/rs2blood/hand/`, by the same rule.
     pub hand: HashMap<String, HashMap<String, (bool, bool)>>,
+    /// Traits with one implementing type in the whole program and never behind a stored `dyn`: trait -> type.
+    pub soles: HashMap<String, String>,
+    /// This crate's part of that, rows of `impls.tsv`.
+    pub impl_rows: RefCell<std::collections::BTreeSet<String>>,
     pub fns: Cell<usize>,
     pub stubbed: Cell<usize>,
     pub tests: bool,

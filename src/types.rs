@@ -284,6 +284,7 @@ impl<'tcx> Cx<'tcx> {
                 if let Some(d) = d {
                     if let Some((m, c)) = self.conv_bound(t, d) { return if m == "iter" { format!("Vec<{}>", self.elem(c, env)) } else { self.strip_view(self.ty(c, env)) }; }
                     if let Some((i, o)) = self.fn_bound(t, d) { return format!("fn({}) -> {}", self.closure_args(&i, env), self.ret(o, env)); }
+                    if let Some(s) = self.sole_param(t, d) { return s; }
                 }
                 param_name(p)
             }
@@ -295,6 +296,7 @@ impl<'tcx> Cx<'tcx> {
             ty::Slice(e) => format!("[{}]", self.elem(e, env)),
             ty::Ref(_, u, m) => {
                 let k = self.kind(u);
+                if let Some(s) = self.dyn_trait(u).and_then(|d| self.sole(d)) { return if m.is_mut() { format!("[{s}]") } else { format!("view {s}") }; }
                 if m.is_mut() { return if k == K::Slice { self.ty(u, env) } else { format!("[{}]", self.ty(u, env)) }; }
                 match k {
                     K::Slice => self.ty(u, env),
@@ -320,7 +322,7 @@ impl<'tcx> Cx<'tcx> {
             },
             ty::Adt(d, _) if !self.ours(d.did()) && self.tcx.item_name(d.did()).as_str() == "DefaultHasher" => "u64".into(),
             ty::Adt(d, _) if !self.ours(d.did()) && matches!(self.tcx.item_name(d.did()).as_str(), "BorrowError" | "BorrowMutError") => "()".into(),
-            ty::Adt(d, args) => match self.kind(t) {
+            ty::Adt(d, args) => { if matches!(self.kind(t), K::Box | K::Rc | K::Weak) { if let Some(d) = args.types().next().and_then(|u| self.dyn_trait(self.shared_ty(u))) { self.impl_rows.borrow_mut().insert(format!("{}\t-\n", self.abs(|| self.qual(d)))); } } match self.kind(t) {
                 K::Str => "str".into(),
                 K::Vec => match t.kind() { ty::Adt(d, args) if self.tcx.item_name(d.did()).as_str() != "Vec" => { let ty::Slice(e) = args.types().nth(0).unwrap().kind() else { return "rt.Opaque".into() }; format!("Vec<{}>", self.ty(e, env)) } _ => format!("Vec<{}>", a(0)) },
                 K::Slice => { let ty::Slice(e) = args.types().nth(0).unwrap().kind() else { return "rt.Opaque".into() }; format!("Vec<{}>", self.ty(e, env)) }
@@ -359,7 +361,7 @@ impl<'tcx> Cx<'tcx> {
                         .filter(|p| matches!(p.kind, ty::GenericParamDefKind::Type { .. }))
                         .filter(|p| {
                             let pt = Ty::new_param(self.tcx, p.index, p.name);
-                            self.fn_bound(pt, d.did()).is_none() && self.conv_bound(pt, d.did()).is_none()
+                            self.fn_bound(pt, d.did()).is_none() && self.conv_bound(pt, d.did()).is_none() && self.sole_param(pt, d.did()).is_none()
                         })
                         .filter_map(|p| args.get(p.index as usize).and_then(|a| a.as_type()))
                         .map(|x| self.ty(x, env))
@@ -373,7 +375,7 @@ impl<'tcx> Cx<'tcx> {
                     n if self.rt.contains(&format!("type {n}")) => format!("rt.{n}"),
                     _ => "rt.Opaque".into(),
                 },
-            },
+            } },
             ty::Alias(..) => match self.iter_item(t) { Some(i) => format!("rs.Iter<{}>", self.elem(i, env)), None => "rt.Opaque".into() },
             _ => "rt.Opaque".into(),
         }
@@ -427,6 +429,26 @@ impl<'tcx> Cx<'tcx> {
     pub fn closure_ty(&self, a: &[Ty<'tcx>], o: Ty<'tcx>, env: ty::TypingEnv<'tcx>) -> String { format!("({}) -> {}", self.closure_args(a, env), self.ret(o, env)) }
 
     /// `Trait<Args>` without its `Self`.
+    /// The one type behind trait `d`, when its methods cannot live in a Blood trait: generic code over it is written for that type.
+    pub fn sole(&self, d: DefId) -> Option<String> {
+        if self.soles.is_empty() || !self.ours(d) { return None; }
+        let s = self.soles.get(&self.abs(|| self.qual(d)))?;
+        if !self.tcx.associated_items(d).in_definition_order().any(|a| matches!(a.kind, ty::AssocKind::Fn { .. }) && crate::items::poly(self, a.def_id)) { return None; }
+        let ns = self.cur_ns.borrow();
+        Some(match s.rsplit_once('.') { Some((n, t)) if *n == **ns => t.into(), _ => s.clone() })
+    }
+
+    /// The same for a type parameter of `owner`.
+    pub fn sole_param(&self, t: Ty<'tcx>, owner: DefId) -> Option<String> {
+        if !matches!(t.kind(), ty::Param(p) if p.name.as_str() != "Self") || self.soles.is_empty() { return None; }
+        self.clauses(owner).iter().find_map(|c| match c.kind().skip_binder() { ty::ClauseKind::Trait(b) if b.self_ty() == t => self.sole(b.def_id()), _ => None })
+    }
+
+    /// The same for what a method is called on.
+    pub fn sole_recv(&self, t: Ty<'tcx>) -> bool {
+        match t.peel_refs().kind() { ty::Param(_) => self.owner.get().is_some_and(|d| self.sole_param(t.peel_refs(), d).is_some()), ty::Dynamic(..) => self.dyn_trait(t.peel_refs()).is_some_and(|d| self.sole(d).is_some()), _ => false }
+    }
+
     pub fn trait_text(&self, r: ty::TraitRef<'tcx>, env: ty::TypingEnv<'tcx>) -> String {
         let ts: Vec<String> = r.args.types().skip(1).map(|t| self.ty(t, env)).collect();
         if ts.is_empty() { self.qual(r.def_id) } else { format!("{}<{}>", self.qual(r.def_id), ts.join(", ")) }
@@ -445,7 +467,7 @@ impl<'tcx> Cx<'tcx> {
         for p in all {
             if p.name.as_str() == "Self" || !matches!(p.kind, ty::GenericParamDefKind::Type { .. }) { continue; }
             let t = Ty::new_param(tcx, p.index, p.name);
-            if self.fn_bound(t, d).is_some() || self.conv_bound(t, d).is_some() { continue; }
+            if self.fn_bound(t, d).is_some() || self.conv_bound(t, d).is_some() || self.sole_param(t, d).is_some() { continue; }
             let mut bs: Vec<String> = if matches!(tcx.def_kind(d), rustc_hir::def::DefKind::Fn | rustc_hir::def::DefKind::AssocFn | rustc_hir::def::DefKind::Impl { .. }) { vec!["std.Storable".into()] } else { vec![] };
             for c in self.clauses(d) {
                 if let ty::ClauseKind::Trait(b) = c.kind().skip_binder() {

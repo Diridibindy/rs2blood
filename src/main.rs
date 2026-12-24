@@ -53,7 +53,7 @@ impl Callbacks for Tr {
         let mut workspace_crates = env_list("RS2BLOOD_OURS");
         if workspace_crates.is_empty() { workspace_crates = selected; }
         let krate = name.replace('_', "-");
-        std::panic::set_hook(Box::new(|i| { if std::env::var("RS2BLOOD_TRACE").is_ok() { eprintln!("{i}"); } }));
+        std::panic::set_hook(Box::new(|i| { if std::env::var("RS2BLOOD_TRACE").is_ok() { eprintln!("{i}\n{}", std::backtrace::Backtrace::force_capture()); } }));
         let rt_dir = env_path("RS2BLOOD_RT", self.out.join("../rt/src"));
         let adopted_dir = env_path("RS2BLOOD_ADOPTED", self.out.join("../src"));
         let hand_dir = env_path("RS2BLOOD_HAND", self.out.join("../hand"));
@@ -90,7 +90,10 @@ impl Callbacks for Tr {
         let held = std::fs::read_dir(dir.parent().unwrap()).into_iter().flatten().flatten().flat_map(|e| std::fs::read_to_string(e.path().join("arenas.tsv")).unwrap_or_default().lines().filter_map(|l| Some(l.split_once('\t')?.1.to_string())).collect::<Vec<_>>()).collect();
         let mut their_defaults = HashMap::new();
         for e in std::fs::read_dir(&self.out).into_iter().flatten().flatten() { if e.path() != dir { for l in lines(&e.path().join("defaults.tsv")) { if l.len() > 1 { their_defaults.insert(l[0].clone(), l[1].replace("\u{1}", "\n")); } } } }
-        let cx = cx::Cx { stored: RefCell::new(BTreeMap::new()), defaults: RefCell::new(vec![]), their_defaults, held, lift, alias, lifted: RefCell::new(BTreeMap::new()), by_h: Cell::new(false), tcx, owns, gaps: RefCell::new(vec![]), wants: RefCell::new(BTreeMap::new()), rt, modes, cur_ns: RefCell::new(String::new()), cur_fn: RefCell::new(String::new()), needs_cx: RefCell::new(HashSet::new()), needs_io: RefCell::new(HashSet::new()), io_used: Cell::new(false), owner: Cell::new(None), statics: RefCell::new(vec![]), adopted, hand, facts: RefCell::new(facts), arenas: RefCell::new(BTreeMap::new()), dyns: RefCell::new(Default::default()), fns: Cell::new(0), stubbed: Cell::new(0), tests: false, todo_n: Cell::new(0), lent_mut: RefCell::new(HashMap::new()), known_mut, holes: RefCell::new(holes), lacks: RefCell::new(Default::default()), workspace_crates, ty_depth: Cell::new(0), ambig_adts, mono_queue: RefCell::new(vec![]), mono_done: RefCell::new(HashSet::new()) };
+        let mut impls: BTreeMap<String, std::collections::BTreeSet<String>> = BTreeMap::new();
+        for e in std::fs::read_dir(&self.out).into_iter().flatten().flatten() { for l in lines(&e.path().join("impls.tsv")) { if l.len() > 1 { impls.entry(l[0].clone()).or_default().insert(l[1].clone()); } } }
+        let soles: HashMap<String, String> = impls.into_iter().filter(|(_, v)| v.len() == 1).map(|(k, v)| (k, v.into_iter().next().unwrap())).filter(|(_, v)| v != "-").collect();
+        let cx = cx::Cx { soles, impl_rows: RefCell::new(Default::default()), stored: RefCell::new(BTreeMap::new()), defaults: RefCell::new(vec![]), their_defaults, held, lift, alias, lifted: RefCell::new(BTreeMap::new()), by_h: Cell::new(false), tcx, owns, gaps: RefCell::new(vec![]), wants: RefCell::new(BTreeMap::new()), rt, modes, cur_ns: RefCell::new(String::new()), cur_fn: RefCell::new(String::new()), needs_cx: RefCell::new(HashSet::new()), needs_io: RefCell::new(HashSet::new()), io_used: Cell::new(false), owner: Cell::new(None), statics: RefCell::new(vec![]), adopted, hand, facts: RefCell::new(facts), arenas: RefCell::new(BTreeMap::new()), dyns: RefCell::new(Default::default()), fns: Cell::new(0), stubbed: Cell::new(0), tests: false, todo_n: Cell::new(0), lent_mut: RefCell::new(HashMap::new()), known_mut, holes: RefCell::new(holes), lacks: RefCell::new(Default::default()), workspace_crates, ty_depth: Cell::new(0), ambig_adts, mono_queue: RefCell::new(vec![]), mono_done: RefCell::new(HashSet::new()) };
         let (mut kc, mut ki) = (HashSet::new(), HashSet::new());
         for e in std::fs::read_dir(&self.out).into_iter().flatten().flatten() {
             if e.path() == dir { continue; }
@@ -126,6 +129,7 @@ impl Callbacks for Tr {
         for x in cx.gaps.borrow().iter() { let _ = writeln!(g, "{}\t{}\t{}", x.cat, x.func, x.loc); }
         std::fs::write(dir.join("gaps.tsv"), &g).unwrap();
         std::fs::write(dir.join("calls.tsv"), graph::calls(&cx)).unwrap();
+        std::fs::write(dir.join("impls.tsv"), cx.impl_rows.borrow().iter().cloned().collect::<String>()).unwrap();
         std::fs::write(dir.join("defaults.tsv"), cx.defaults.borrow().iter().map(|(a, b)| format!("{a}\t{}\n", b.replace('\t', " ").replace('\n', "\u{1}"))).collect::<String>()).unwrap();
         let own = format!("{name}.");
         let hs: Vec<String> = cx.holes.borrow().iter().filter(|h| !had.contains(*h) || h.starts_with(&own) || old_holes.contains(*h)).map(|h| format!("{h}\n")).collect();
