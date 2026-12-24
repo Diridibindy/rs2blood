@@ -406,6 +406,7 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
             // Text and slices behind references are the struct's own copy here.
             let s = match t.kind() { ty::Ref(_, u, m) if !m.is_mut() && matches!(u.kind(), ty::Slice(_)) => { let s = self.cx.ty(raw, env); format!("Vec<{}>", &s[1..s.len() - 1]) } _ => self.cx.ty(raw, env) };
             let s = if let (K::Opt, ty::Adt(_, a)) = (self.cx.kind(t), t.kind()) { match a.types().next().unwrap().kind() { ty::Ref(_, u, _) if matches!(u.kind(), ty::Slice(_)) => { let s = self.cx.ty(raw, env); format!("Option<Vec<{}>>", &s[8..s.len() - 2]) } _ => s } } else { s };
+            let s = if self.cx.tcx.adt_def(d).is_enum() && crate::expr::enum_owns(t) && s.starts_with('[') { format!("Vec<{}>", &s[1..s.len() - 1]) } else { s };
             let s = if self.cx.static_field(f.did).is_some() { self.cx.strip_view(s) } else { s };
             Some((field(f.name.as_str()), if s.starts_with("fn(") { s } else { s.replace("view str", "str") }))
         }).collect()
@@ -1000,7 +1001,7 @@ fn dyn_param<'tcx>(cx: &Cx<'tcx>, p: crate::types::Param, t: Ty<'tcx>, i: usize,
     let ty::Dynamic(preds, _) = u.kind() else { return p };
     if cx.generics(d).is_empty() && cx.keeps_dyn(of.0, of.1) { return p; }
     let ts: Vec<String> = preds.principal().map(|x| x.skip_binder().args.types().map(|t| cx.ty(t, ty::TypingEnv::fully_monomorphized())).collect()).unwrap_or_default();
-    dg.push(format!("D{i}: {}{}{}", if cx.io_trait(d) && cx.inst(of.0, 1000 + of.1) { "io " } else { "" }, cx.qual(d), if ts.is_empty() { String::new() } else { format!("<{}>", ts.join(", ")) }));
+    dg.push(format!("D{i}: {}{}{}", if cx.inst(of.0, 1000 + of.1) { "io " } else { "" }, cx.qual(d), if ts.is_empty() { String::new() } else { format!("<{}>", ts.join(", ")) }));
     crate::types::Param { mode: p.mode, ty: format!("D{i}") }
 }
 

@@ -812,6 +812,7 @@ pub fn rs.i32_isqrt(x: i32) -> i32 { rs.i64_isqrt(x.to_i64()).to_i32() }
 pub fn rs.back<T>(move v: Vec<T>) -> T { rs.some(v.try_pop()) }
 pub fn rs.opt_vec<T>(move o: Option<T>) -> Vec<T> { match move o { .Some(x) => [move x], .None => [] } }
 pub fn rs.opt_sl<T>(mut o: Option<[T]>) -> Vec<[T]> { match o { .Some(s) => [s], .None => [] } }
+pub fn rs.opt_front<T>(o: Option<[T]>) -> Option<view T> { match o { .Some(s) => .Some(s[0]), .None => .None } }
 pub fn rs.opt_slice<T>(mut v: Vec<T>) -> Option<[T]> { if v.len() > 0 { .Some(v.slice_mut(0, 1)) } else { .None } }
 pub fn rs.pop<T>(mut v: Vec<T>) -> T { rs.some(v.try_pop()) }
 pub fn rs.u8_wrapping_add_signed(x: u8, rhs: i8) -> u8 { rs.u8_wrapping_add(x, rhs.to_u8()) }

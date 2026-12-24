@@ -579,7 +579,10 @@ fn source<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, e: E<'tcx>, rev: bool, k: Sink<'_, 'a,
     let x = f.t("x");
     let gen_item = callee.and_then(|d| f.cx.iter_item(f.cx.fn_out(d)));
     let inst_item = f.cx.iter_item(t.peel_refs()).map(|i| f.cx.norm(i, f.env));
-    f.in_loop(l, format!("while {n}.next() is .Some({x})"), |f| {
+    // Ours answer a `Vec`, which may hold views.
+    let views = callee.is_some() && f.k(t) == K::Iter && inst_item.is_some_and(|i| f.ty(i).contains("view "));
+    let head = if views { format!("for {x} in {n}") } else { format!("while {n}.next() is .Some({x})") };
+    f.in_loop(l, head, |f| {
         if let (Some(gi), Some(ii)) = (gen_item, inst_item) {
             if let (ty::Ref(_, gp, _), ty::Ref(_, u, _)) = (gi.kind(), ii.kind()) {
                 if matches!(gp.kind(), ty::Param(_)) && f.copy(u) && !f.ty(u).starts_with("view ") {

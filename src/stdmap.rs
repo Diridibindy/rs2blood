@@ -122,6 +122,7 @@ pub fn call<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>, d: DefId, k: &str, recv: Opt
         if k == "Option::as_deref" { if let Some(u) = payload(f.ety(x), 0).filter(|u| f.k(u.peel_refs()) == K::Box && f.ty(u.peel_refs()).starts_with("Vec<")) {
             return V::atom(format!("rs.opt_box({})", v.s)).viewed();
         } }
+        if stored_mut(f, x, &k) { return V::atom(format!("rs.opt_front({})", v.s)).viewed(); }
         // `Option<T>` in place to `Option<&T>`.
         if k == "Option::as_deref" && payload(t, 0).is_some_and(|u| matches!(u.kind(), ty::Ref(_, u, _) if matches!(u.kind(), ty::Slice(_)))) && payload(f.ety(x), 0).is_some_and(|u| f.k(u) == K::Vec) { return V::atom(format!("rs.opt_items({})", v.s)); }
         if matches!(k.as_str(), "Option::as_ref" | "Option::as_deref") && payload(t, 0).is_some_and(|u| f.ty(u).starts_with("view ")) && payload(f.ety(x), 0).is_some_and(|u| !u.is_ref()) { return if v.s.contains(['[', '(']) || v.view { V::atom(format!("rs.opt_view({})", v.s)) } else { V::bin(format!("match {} {{\n.Some(x) => .Some(x)\n.None => .None\n}}", v.s), 0) }; }
@@ -284,6 +285,11 @@ pub fn named<'tcx>(f: &mut Fx<'_, 'tcx>, v: V, t: Ty<'tcx>) -> V {
 /// The same without a name.
 fn typed_v<'tcx>(f: &Fx<'_, 'tcx>, v: V, t: Ty<'tcx>) -> V { if v.p != 0 || !matches!(f.k(t), K::Opt | K::Res) || v.s.starts_with("try ") { return v; } V { view: v.view, ..V::atom(format!("rs.typed<{}>({})", f.ty(t).trim_start_matches("view "), v.s)) } }
 
+/// `as_ref` or `as_deref` of an `Option<&mut T>`: the payload is a one-item slice here.
+pub fn stored_mut<'tcx>(f: &Fx<'_, 'tcx>, x: E<'tcx>, k: &str) -> bool {
+    matches!(k, "Option::as_ref" | "Option::as_deref") && payload(f.ety(x).peel_refs(), 0).is_some_and(|u| u.ref_mutability().is_some_and(|m| m.is_mut()) && !matches!(u.peel_refs().kind(), ty::Slice(_) | ty::Str))
+}
+
 /// A scrutinee, moved when the Rust call consumed a named place.
 fn scrut<'tcx>(f: &mut Fx<'_, 'tcx>, r: E<'tcx>) -> (V, Option<Ty<'tcx>>) {
     let x = crate::pat::strip(f, r);
@@ -291,6 +297,7 @@ fn scrut<'tcx>(f: &mut Fx<'_, 'tcx>, r: E<'tcx>) -> (V, Option<Ty<'tcx>>) {
     let t = f.ety(x);
     let v = f.op(x, false);
     let pt = payload(f.ety(r), 0);
+    if let ExprKind::MethodCall(_, q, [], _) = Fx::unblock(r).kind { if std::ptr::eq(crate::pat::strip(f, q), x) && f.tr.type_dependent_def_id(Fx::unblock(r).hir_id).is_some_and(|d| stored_mut(f, x, &f.cx.short(d))) { return (V { p: 1, view: true, ..V::atom(format!("rs.opt_front({})", v.s)) }, pt); } }
     let mv = v.place && !stripped && !f.copy(t) && !t.is_ref() && !v.view && !(f.cx.rust_copy(t, f.env) && v.s.contains('.'));
     let s = if mv { format!("move {}", v.s) } else { v.at(1) };
     if v.p == 0 && !v.s.starts_with("try ") && !t.is_ref() && matches!(f.k(t), K::Opt | K::Res) { return (V { p: 1, view: v.view && stripped, ..named(f, v, t) }, pt); }
@@ -334,11 +341,14 @@ pub fn default_of<'tcx>(f: &mut Fx<'_, 'tcx>, t: Ty<'tcx>) -> String {
     }
 }
 
+/// A name alone: what it holds may be a `Vec` although Rust calls it a slice.
+fn plain(s: &str) -> bool { s.chars().all(|c| c.is_alphanumeric() || c == '_') }
+
 pub fn clone_v<'tcx>(f: &Fx<'_, 'tcx>, v: V, t: Ty<'tcx>) -> V {
     let t = f.cx.norm(t, f.env).peel_refs();
     if f.copy(t) || matches!(f.k(t), K::Rc | K::Weak) { return V { place: false, ..v }; }
     if f.k(t) == K::Str { return V::atom(crate::call::own_str(&v)); }
-    if matches!(t.kind(), ty::Slice(_)) { return V::atom(format!("{}.{}", v.post(), if v.s.ends_with(']') && !v.s.contains("..") { "to_vec()" } else { "to_vec()" })); }
+    if matches!(t.kind(), ty::Slice(_)) { return V::atom(format!("{}{}", v.post(), if plain(&v.s) { "[..].to_vec()" } else { ".to_vec()" })); }
     V::atom(crate::call::own(&v))
 }
 
@@ -560,7 +570,7 @@ fn special<'a, 'tcx>(f: &mut Fx<'a, 'tcx>, c: &Call<'tcx>, k: &str, unused: bool
             let x = crate::pat::strip(f, c.r());
             let v = f.ex(x, true);
             let is_vec = crate::expr::is_blood_vec(f, x);
-            return Some(V::atom(format!("{}.{}", v.post(), if is_vec { "clone()" } else { "to_vec()" })));
+            return Some(V::atom(format!("{}{}", v.post(), if is_vec { ".clone()" } else if plain(&v.s) { "[..].to_vec()" } else { ".to_vec()" })));
         }
         "Vec::from" | "slice::into_vec" => { return Some(f.op(&args[0], true)); }
         "Vec::resize_with" => { let l = crate::slot::base(f, c.r()); let n = f.op(&args[0], true); let v = f.nested(|f| crate::call::call_fn(f, &args[1], vec![])); return Some(V::bin(format!("{l}.truncate({})\nwhile {l}.len() < {} {{\nlet fresh = {}\n{l}.push(move fresh)\n}}", n.s, n.at(7), v.at(1)), 0)); }

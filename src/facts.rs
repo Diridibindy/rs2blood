@@ -189,26 +189,32 @@ impl<'tcx> Cx<'tcx> {
     /// The variant that holds `t` in a `<Trait>Dyn` enum.
     pub fn dyn_variant(&self, t: Ty<'tcx>, env: ty::TypingEnv<'tcx>) -> String {
         let s = self.abs(|| self.ty(t, env));
-        let mut o = String::new();
-        for w in s.split(|c: char| "<>, []();->:".contains(c)).filter(|w| !w.is_empty()) {
-            let mut segs: Vec<&str> = w.split('.').collect();
-            let last = segs.pop().unwrap();
-            if let Some(prev) = segs.pop() {
-                let prev = prev.trim_start_matches('_');
-                if !segs.is_empty() && !prev.is_empty() && prev.replace('_', "").to_lowercase() != last.replace('_', "").to_lowercase() {
-                    o.push_str(&prev[..1].to_uppercase());
-                    o.push_str(&prev[1..]);
-                    o.push('_');
-                }
-            }
-            let last = last.trim_start_matches('_');
-            if !last.is_empty() {
-                o.push_str(&last[..1].to_uppercase());
-                o.push_str(&last[1..]);
+        // Known once the function has an instance.
+        if let ty::Param(p) = t.kind() { return format!("CAST_{}", p.name); }
+        variant_of(&s)
+    }
+}
+
+pub fn variant_of(s: &str) -> String {
+    let mut o = String::new();
+    for w in s.split(|c: char| "<>, []();->:".contains(c)).filter(|w| !w.is_empty()) {
+        let mut segs: Vec<&str> = w.split('.').collect();
+        let last = segs.pop().unwrap();
+        if let Some(prev) = segs.pop() {
+            let prev = prev.trim_start_matches('_');
+            if !segs.is_empty() && !prev.is_empty() && prev.replace('_', "").to_lowercase() != last.replace('_', "").to_lowercase() {
+                o.push_str(&prev[..1].to_uppercase());
+                o.push_str(&prev[1..]);
+                o.push('_');
             }
         }
-        crate::cx::cap_ident(&o)
+        let last = last.trim_start_matches('_');
+        if !last.is_empty() {
+            o.push_str(&last[..1].to_uppercase());
+            o.push_str(&last[1..]);
+        }
     }
+    crate::cx::cap_ident(&o)
 }
 
 /// Whether running the body twice could differ from running it once.

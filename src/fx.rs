@@ -459,7 +459,9 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
                 let last = ls.pop().unwrap_or_default();
                 for l in ls { self.emit(l); }
                 match last.strip_prefix("return ").map(|s| ("return", s)).or_else(|| last.strip_prefix("fail ").map(|s| ("fail", s))) {
-                    Some((k, v)) => { let r = self.t("out"); self.emit(format!("let {r} = {v}")); self.exit(0, format!("{k} {r}")); }
+                    Some((k, v)) => { let r = self.t("out");
+                        let ts = if k == "return" && (v.starts_with('.') || v.starts_with("(match") || v.starts_with("(if")) { format!(": {}", self.ty(self.cx.fails_of(self.ret_ty).map_or(self.ret_ty, |x| x.0))) } else { String::new() };
+                        self.emit(format!("let {r}{ts} = {v}")); self.exit(0, format!("{k} {r}")); }
                     None => self.exit(0, last),
                 }
             }

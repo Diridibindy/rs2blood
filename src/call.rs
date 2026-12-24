@@ -103,7 +103,8 @@ pub fn ours<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>, d: DefId) -> String {
             let v = if own && !v.starts_with("rs.own(") { format!("rs.own({v})") } else { v };
             let m = if own || f.cx.is_copy(t, env) { "" } else { "move " };
             if f.no_let { *s = format!("{m}{{\nlet {n} = {v}\n{n}\n}}"); continue; }
-            f.emit(format!("let {n} = {v}"));
+            let ts = if v.starts_with('.') { format!(": {}", f.ty(f.aty(&args[j + method as usize]))) } else { String::new() };
+            f.emit(format!("let {n}{ts} = {v}"));
             *s = format!("{m}{n}");
         }
     }
@@ -114,7 +115,9 @@ pub fn ours<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>, d: DefId) -> String {
     // Type arguments nothing else can fix.
     let targs = {
         let g = tcx.generics_of(d);
-        let ids: Vec<Ty<'tcx>> = g.own_params.iter().filter(|p| matches!(p.kind, ty::GenericParamDefKind::Type { .. })).map(|p| Ty::new_param(tcx, p.index, p.name)).filter(|t| f.cx.fn_bound(*t, d).is_none() && f.cx.conv_bound(*t, d).is_none()).collect();
+        // A function without a receiver has its type's parameters too.
+        let up = g.parent.filter(|p| !method && mk.is_empty() && matches!(tcx.def_kind(*p), DefKind::Impl { of_trait: false }));
+        let ids: Vec<Ty<'tcx>> = up.map_or(&[][..], |p| &tcx.generics_of(p).own_params[..]).iter().chain(&g.own_params).filter(|p| matches!(p.kind, ty::GenericParamDefKind::Type { .. })).map(|p| Ty::new_param(tcx, p.index, p.name)).filter(|t| f.cx.fn_bound(*t, d).is_none() && f.cx.conv_bound(*t, d).is_none()).collect();
         let denv = ty::TypingEnv::non_body_analysis(tcx, d);
         let ib: Vec<String> = inputs.iter().map(|i| f.cx.ty(*i, denv)).collect();
         let loose = ids.iter().any(|t| {
@@ -123,7 +126,9 @@ pub fn ours<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>, d: DefId) -> String {
                 || !ib.iter().any(|s| s.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == pn))
         });
         let nid = if let ExprKind::Call(c, _) = e.kind { c.hir_id } else { e.hir_id };
-        if loose && g.parent.is_none_or(|p| tcx.generics_of(p).own_params.iter().all(|p| matches!(p.kind, ty::GenericParamDefKind::Lifetime))) {
+        let named = |s: String| ids.iter().any(|t| { let pn = f.cx.ty(*t, denv); s.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == pn) });
+        let loose = loose && (up.is_none() || !named(f.cx.ty(f.cx.fn_out(d), denv)));
+        if loose && g.parent.filter(|_| up.is_none()).is_none_or(|p| tcx.generics_of(p).own_params.iter().all(|p| matches!(p.kind, ty::GenericParamDefKind::Lifetime))) {
             let na = f.tr.node_args(nid);
             format!("<{}>", ids.iter().map(|t| { let ty::Param(p) = t.kind() else { unreachable!() }; na.get(p.index as usize).and_then(|a| a.as_type()).map(|t| f.cx.strip_view(f.ty(t))).unwrap_or("_".into()) }).collect::<Vec<_>>().join(", "))
         } else { String::new() }

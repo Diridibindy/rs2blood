@@ -75,7 +75,7 @@ pub fn merge(dirs: &[std::path::PathBuf], out: &Path) {
             }
             if io { after.push('\n'); after.push_str(&s[at..]); s.truncate(at); }
         }
-        for (v, ty) in t.impls.iter().filter(|x| t.casts.contains(&x.0)) {
+        for (v, ty) in t.impls.iter().filter(|x| t.casts.contains(&x.0) || t.casts.iter().any(|c| c.starts_with("CAST_"))) {
             after.push_str(&format!("\nfn {n}.of_{v}(x: {n}) -> Option<view {ty}> {{\nmatch x {{\n.{v}(p) => .Some(p[0])\n_ => .None\n}}\n}}\n\nfn {n}.out_{v}(mut x: {n}) -> Vec<{ty}> {{\nif !(x is .{v}(_)) {{\nreturn []\n}}\nmatch std.mem.replace(mut x, .Gone) {{\n.{v}(p) => p\n_ => []\n}}\n}}\n"));
         }
         s.push_str(&format!("}}\n{after}\nimpl std.Show for {n} {{\nfn show(x: Self, mut s: str) {{ s.push(\"{n}\") }}\n}}\n"));

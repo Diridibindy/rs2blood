@@ -94,7 +94,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         let l = self.t("lent");
         let (ts, x, restore) = match as_dyn {
             None => (self.ty(t), x, if self.copy(t) { format!("{p} = {l}[0]") } else { format!("{p} = rs.back(move {l})") }),
-            Some(d) => { let ds = self.ty(d); let v = self.cx.dyn_variant(t, self.env); (ds.clone(), format!("{ds}.{v}([{x}])"), format!("match rs.back(move {l}) {{\n.{v}(v) => {p} = rs.back(move v)\n_ => rt.panic(\"payload\")\n}}")) }
+            Some(d) => { let ds = self.ty(d); let v = self.cx.dyn_variant(t, self.env); (ds.clone(), format!("{ds}.{v}([{x}])"), format!("match rs.back(move {l}) {{\n.{v}(v) => {p} = rs.back(move v)\n_ => rt.panic<()>(\"payload\")\n}}")) }
         };
         self.emit(format!("let {l}: Vec<{ts}> = [{x}]"));
         self.opened(l.clone(), restore);
@@ -244,7 +244,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
     pub fn mut_val(&mut self, e: E<'tcx>, u: Ty<'tcx>, typed: bool) -> String {
         if let (Some(_), ExprKind::If(..) | ExprKind::Match(..) | ExprKind::Block(..)) = (&self.choice, &Fx::unblock(e).kind) { return self.ex(e, typed).at(1); }
         let (v, t) = self.mut_place(e, typed);
-        let wrap = if self.cx.dyn_trait(u).is_some() && !matches!(t.kind(), ty::Dynamic(..)) { if let (K::Box, true) = (self.cx.kind(t), matches!(t.kind(), ty::Adt(_, a) if a.types().next().is_some_and(|t| matches!(t.kind(), ty::Dynamic(..))))) { None } else { Some(u) } } else { None };
+        let wrap = if self.cx.dyn_trait(u).is_some() && !matches!(t.peel_refs().kind(), ty::Dynamic(..)) { if let (K::Box, true) = (self.cx.kind(t), matches!(t.kind(), ty::Adt(_, a) if a.types().next().is_some_and(|t| matches!(t.kind(), ty::Dynamic(..))))) { None } else { Some(u) } } else { None };
         if self.choice.is_some() { return self.choose(e, v, t); }
         if !v.place { return if wrap.is_some() { self.todo("mutable reference as dyn Trait", e).s } else { v.s }; }
         if wrap.is_none() {

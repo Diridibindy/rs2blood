@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 pub const MARK: &str = "_IO_";
-const CODES: [(char, char); 14] = [('_', '_'), ('.', 'd'), (',', 'c'), (' ', 's'), ('<', 'l'), ('>', 'g'), ('[', 'b'), (']', 'e'), ('(', 'p'), (')', 'q'), ('|', 'i'), ('=', 'k'), (';', 'm'), (':', 'a')];
+const CODES: [(char, char); 15] = [('_', '_'), ('.', 'd'), (',', 'c'), (' ', 's'), ('<', 'l'), ('>', 'g'), ('[', 'b'), (']', 'e'), ('(', 'p'), (')', 'q'), ('|', 'i'), ('=', 'k'), (';', 'm'), (':', 'a'), ('&', 'r')];
 
 pub fn encode(s: &str) -> String {
     let mut o = String::new();
@@ -29,6 +29,8 @@ fn decode(s: &str) -> String {
 
 /// What stands for a type in a call: a generic parameter or a `&dyn` argument.
 enum From { Generic(u32), Arg(usize) }
+
+impl From { fn key(&self) -> usize { match self { From::Generic(i) => *i as usize, From::Arg(i) => 1000 + i } } }
 
 impl<'tcx> Cx<'tcx> {
     /// Has methods a Blood trait cannot hold.
@@ -108,7 +110,11 @@ impl<'tcx> Cx<'tcx> {
 
     /// Whether `d` calls, through parameter `key` (a generic's index, or 1000 plus an argument's), what a trait bound cannot carry.
     pub fn inst(&self, d: DefId, key: usize) -> bool {
-        if self.tcx.trait_item_of(d).is_some_and(|t| self.ours(t)) { return true; }
+        if self.tcx.trait_item_of(d).is_some_and(|t| self.ours(t)) {
+            // One rule for a trait's method and every implementation of it.
+            if key >= 1000 { return self.sig(d).inputs().get(key - 1000).and_then(|t| self.dyn_trait(t.peel_refs())).is_some_and(|t| self.io_trait(t)); }
+            return self.clauses(d).iter().any(|c| matches!(c.kind().skip_binder(), ty::ClauseKind::Trait(b) if matches!(b.self_ty().kind(), ty::Param(p) if p.index as usize == key) && self.io_trait(b.def_id())));
+        }
         if d.is_local() { return self.inst.borrow().contains(&(d, key)); }
         let (ns, n) = self.raw_name(d);
         self.known_inst.contains(&format!("{ns}.{n}#{key}"))
@@ -131,13 +137,31 @@ impl<'tcx> Cx<'tcx> {
                 let Res::Local(id) = p.res else { return None };
                 self.ids.iter().find(|i| i.0 == id).map(|i| i.1)
             }
+            /// A place other than a parameter that holds a `&T`.
+            fn borrowed(&self, a: E<'tcx>) -> bool {
+                let mut x = Fx::unblock(a);
+                while let ExprKind::AddrOf(_, _, y) | ExprKind::Unary(hir::UnOp::Deref, y) = x.kind { x = Fx::unblock(y); }
+                let t = self.tr.expr_ty(x);
+                if !matches!(t.kind(), ty::Ref(_, u, _) if matches!(u.kind(), ty::Param(_))) { return false; }
+                !matches!(x.kind, ExprKind::Path(hir::QPath::Resolved(_, p)) if matches!(p.res, Res::Local(id) if self.ids.iter().any(|i| i.0 == id)))
+            }
+            /// The traits asked of parameter `k` in so many words.
+            fn bounds(&self, k: usize) -> Vec<DefId> {
+                if k >= 1000 { return self.cx.sig(self.d).inputs().get(k - 1000).and_then(|t| self.cx.dyn_trait(t.peel_refs())).into_iter().collect(); }
+                self.cx.clauses(self.d).iter().filter_map(|c| match c.kind().skip_binder() { ty::ClauseKind::Trait(b) if matches!(b.self_ty().kind(), ty::Param(p) if p.index as usize == k) => Some(b.def_id()), _ => None }).collect()
+            }
             fn call(&mut self, c: DefId, nargs: ty::GenericArgs<'tcx>, args: &[E<'tcx>]) {
                 if !self.cx.ours(c) { return; }
                 if self.cx.tcx.trait_of_assoc(c).is_some() && crate::items::poly(self.cx, c) {
                     let k = args.first().and_then(|a| self.from(a)).or_else(|| nargs.types().next().and_then(|t| self.param(t)));
                     if let Some(k) = k { self.direct.push((self.d, k)); }
                 }
-                for (_, p) in self.cx.io_all(c, false) {
+                if let (Some(t), Some(a)) = (self.cx.tcx.trait_of_assoc(c), args.first()) { if let Some(k) = self.from(a) {
+                    // A bound of ours does not bring its supertraits, and a borrowed `T` has none of `T`'s traits.
+                    if self.borrowed(a) || !self.bounds(k).contains(&t) { self.direct.push((self.d, k)); }
+                } }
+                for a in args { if self.borrowed(a) && self.cx.ours(c) { if let Some(k) = self.from(a) { self.direct.push((self.d, k)); } } }
+                for (_, p) in self.cx.params(c, false) {
                     let (k, key) = match p { From::Generic(i) => (nargs.get(i as usize).and_then(|a| a.as_type()).and_then(|t| self.param(t)), i as usize), From::Arg(i) => (args.get(i).and_then(|a| self.from(a)), 1000 + i) };
                     if let Some(k) = k { self.edges.push(((self.d, k), (c, key))); }
                 }
@@ -151,6 +175,7 @@ impl<'tcx> Cx<'tcx> {
                 hir::intravisit::walk_local(self, l)
             }
             fn visit_expr(&mut self, e: &'tcx hir::Expr<'tcx>) {
+                if let ExprKind::MethodCall(p, _, _, _) = e.kind { if matches!(p.ident.as_str(), "is" | "downcast_ref" | "downcast_mut") { if let Some(k) = self.tr.node_args(e.hir_id).types().last().and_then(|t| if let ty::Param(p) = t.kind() { Some(p.index as usize) } else { None }) { self.direct.push((self.d, k)); } } }
                 match e.kind {
                     ExprKind::MethodCall(_, r, a, _) => if let Some(c) = self.tr.type_dependent_def_id(e.hir_id) { let v: Vec<_> = std::iter::once(r).chain(a).collect(); self.call(c, self.tr.node_args(e.hir_id), &v); },
                     ExprKind::Call(f, a) => if let ExprKind::Path(ref q) = f.kind { if let Res::Def(hir::def::DefKind::Fn | hir::def::DefKind::AssocFn, c) = self.tr.qpath_res(q, f.hir_id) { let v: Vec<_> = a.iter().collect(); self.call(c, self.tr.node_args(f.hir_id), &v); } },
@@ -177,10 +202,24 @@ impl<'tcx> Cx<'tcx> {
         *self.inst.borrow_mut() = have.into_iter().filter(|h| h.0.is_local()).collect();
     }
 
-    fn io_params(&self, d: DefId, dyn_only: bool) -> Vec<(String, From)> { self.io_all(d, dyn_only).into_iter().filter(|(_, p)| self.inst(d, match p { From::Generic(i) => *i as usize, From::Arg(i) => 1000 + i })).collect() }
+    fn io_params(&self, d: DefId, dyn_only: bool) -> Vec<(String, From)> { self.params(d, dyn_only).into_iter().filter(|(_, p)| self.inst(d, p.key())).collect() }
+
+    /// Has a reference inside: no type argument of a generic function, so the function gets an instance.
+    pub fn holds_ref(&self, t: Ty<'tcx>, env: ty::TypingEnv<'tcx>, seen: &mut Vec<DefId>) -> bool {
+        match t.kind() {
+            ty::Ref(_, u, m) => m.is_mut() || !matches!(u.kind(), ty::Str | ty::Slice(_)) && self.ty(t, env).starts_with("view ") || self.holds_ref(u, env, seen),
+            ty::Tuple(ts) => ts.iter().any(|t| self.holds_ref(t, env, seen)),
+            ty::Array(t, _) | ty::Slice(t) => self.holds_ref(t, env, seen),
+            ty::Adt(a, args) => args.types().any(|t| self.holds_ref(t, env, seen)) || self.ours(a.did()) && self.by_hand(a.did()).is_none() && !matches!(self.kind(t), K::Rc | K::Weak) && !seen.contains(&a.did()) && {
+                seen.push(a.did());
+                a.all_fields().any(|f| self.holds_ref(self.norm(f.ty(self.tcx, args).skip_norm_wip(), env), env, seen))
+            },
+            _ => false,
+        }
+    }
 
     /// The parameters of `d` its instances may differ in.
-    fn io_all(&self, d: DefId, dyn_only: bool) -> Vec<(String, From)> {
+    fn params(&self, d: DefId, dyn_only: bool) -> Vec<(String, From)> {
         let tcx = self.tcx;
         let g = tcx.generics_of(d);
         let mut out = vec![];
@@ -189,7 +228,7 @@ impl<'tcx> Cx<'tcx> {
                 if p.name.as_str() == "Self" || !matches!(p.kind, ty::GenericParamDefKind::Type { .. }) { continue; }
                 let t = Ty::new_param(tcx, p.index, p.name);
                 if self.fn_bound(t, d).is_some() || self.conv_bound(t, d).is_some() { continue; }
-                if self.io_param(t, d) { let ty::Param(pp) = t.kind() else { continue }; out.push((crate::types::param_name(pp), From::Generic(p.index))); }
+                { let ty::Param(pp) = t.kind() else { continue }; if !self.clauses(d).iter().any(|c| matches!(c.kind().skip_binder(), ty::ClauseKind::Trait(b) if b.self_ty() == t && self.ours(b.def_id()))) { continue; } out.push((crate::types::param_name(pp), From::Generic(p.index))); }
             }
         }
         let env = ty::TypingEnv::non_body_analysis(tcx, d);
@@ -197,15 +236,10 @@ impl<'tcx> Cx<'tcx> {
         let mut k = 0;
         for (i, t) in self.sig(d).inputs().iter().enumerate() {
             if self.kind(self.norm(*t, env)) == K::Phantom { continue; }
-            if let ty::Ref(_, u, _) = t.kind() { if kept.get(i) != Some(&true) && self.dyn_trait(u).is_some_and(|x| self.io_trait(x)) && !self.keeps_dyn(d, i) { out.push((format!("D{k}"), From::Arg(i))); } }
+            if let ty::Ref(_, u, _) = t.kind() { if kept.get(i) != Some(&true) && self.dyn_trait(u).is_some() && !self.keeps_dyn(d, i) { out.push((format!("D{k}"), From::Arg(i))); } }
             k += 1;
         }
         out
-    }
-
-    /// `t: Trait` for a trait that does I/O.
-    pub fn io_param(&self, t: Ty<'tcx>, d: DefId) -> bool {
-        self.clauses(d).iter().any(|c| matches!(c.kind().skip_binder(), ty::ClauseKind::Trait(b) if b.self_ty() == t && self.io_trait(b.def_id())))
     }
 }
 
@@ -222,7 +256,7 @@ fn from_type<'tcx>(f: &mut Fx<'_, 'tcx>, a: E<'tcx>) -> String {
     abs_type(f, t)
 }
 
-fn abs_type<'tcx>(f: &Fx<'_, 'tcx>, t: Ty<'tcx>) -> String { let (cx, env) = (f.cx, f.env); cx.strip_view(cx.abs(|| cx.ty(t, env))) }
+fn abs_type<'tcx>(f: &Fx<'_, 'tcx>, t: Ty<'tcx>) -> String { let (cx, env) = (f.cx, f.env); let s = cx.strip_view(cx.abs(|| cx.ty(t, env))); if cx.holds_ref(t.peel_refs(), env, &mut vec![]) { format!("&{s}") } else { s } }
 
 /// The same for a function used as a value: `&dyn` arguments come in as the trait's enum.
 pub fn mark_value<'tcx>(f: &mut Fx<'_, 'tcx>, d: DefId) -> String {
@@ -234,16 +268,27 @@ pub fn mark_value<'tcx>(f: &mut Fx<'_, 'tcx>, d: DefId) -> String {
     format!("{MARK}{}", encode(&format!("{ns}.{n}|{}", v.join(";"))))
 }
 
-/// What a call adds to the name of `d`: the instance it wants. `qual` names a target other than `d` itself.
+fn generic_name(f: &Fx<'_, '_>, t: &str) -> bool { let mut g = Some(f.owner); while let Some(d) = g { let x = f.cx.tcx.generics_of(d); if x.own_params.iter().any(|p| p.name.as_str() == t) { return true; } g = x.parent; } false }
+
+/// What a call adds to the name of `d`: the instance it wants. `mono` names a target other than `d` itself.
 pub fn mark<'tcx>(f: &mut Fx<'_, 'tcx>, d: DefId, nargs: ty::GenericArgs<'tcx>, args: &[E<'tcx>], sfx: &str, mono: Option<&str>) -> String {
-    let ps = f.cx.io_params(d, mono.is_some());
-    if ps.is_empty() { return String::new(); }
     let tcx = f.cx.tcx;
+    let ps = f.cx.params(d, mono.is_some());
+    let pure = tcx.trait_of_assoc(d).is_some() && !crate::items::poly(f.cx, d);
     let mut out = vec![];
     for (n, p) in ps {
-        let t = match p { From::Generic(i) => match nargs.get(i as usize).and_then(|a| a.as_type()) { Some(t) => { let t = f.inst_ty(t); let t = f.cx.norm(t, f.env); abs_type(f, t) } None => return String::new() }, From::Arg(i) => match args.get(i) { Some(a) => from_type(f, a), None => return String::new() } };
+        let hard = f.cx.inst(d, p.key());
+        if pure && !hard { continue; }
+        let t = match p {
+            From::Generic(i) => nargs.get(i as usize).and_then(|a| a.as_type()).map(|t| { let t = f.inst_ty(t); let t = f.cx.norm(t, f.env); abs_type(f, t) }),
+            From::Arg(i) => args.get(i).map(|a| from_type(f, a)),
+        };
+        let Some(t) = t else { if hard { return String::new(); } continue };
+        // Otherwise only for a type that holds references, or one that may turn out to.
+        if !hard && !t.contains('&') && !f.dyn_names.values().any(|x| *x == t) && !generic_name(f, &t) { continue; }
         out.push(format!("{n}={t}"));
     }
+    if out.is_empty() { return String::new(); }
     let q = match mono {
         Some(m) => m.to_string(),
         None if tcx.trait_of_assoc(d).is_some() && !args.is_empty() => { let r = from_type(f, args[0]); format!("{r}::{}{}{sfx}", f.cx.name(d).1.rsplit('.').next().unwrap(), f.cx.poly_suffix(d)) }
@@ -274,8 +319,7 @@ fn head(l: &str) -> Option<(String, Vec<(String, String, bool)>, String)> {
     let (mut d, mut end, mut prev) = (0, 0, ' ');
     for (i, c) in l[at..].char_indices() { match c { '<' => d += 1, '>' if prev != '-' => { d -= 1; if d == 0 { end = at + i; break; } } _ => {} } prev = c; }
     let ps: Vec<(String, String, bool)> = split_top(&l[at + 1..end], ',').into_iter().map(|p| { let (n, b) = p.split_once(": ").map_or((p.clone(), String::new()), |(a, b)| (a.to_string(), b.to_string())); let io = b.split(" + ").any(|x| x.starts_with("io ")); (n, b, io) }).collect();
-    if !ps.iter().any(|p| p.2) { return None; }
-    Some((l[..at].to_string(), ps, l[end + 1..].to_string()))
+        Some((l[..at].to_string(), ps, l[end + 1..].to_string()))
 }
 
 fn blood_files(d: &Path, out: &mut Vec<PathBuf>) {
@@ -287,7 +331,7 @@ fn blood_files(d: &Path, out: &mut Vec<PathBuf>) {
 fn word_sub(s: &str, map: &[(String, String)]) -> String {
     let mut o = String::with_capacity(s.len());
     let mut w = String::new();
-    let mut flush = |w: &mut String, o: &mut String| { if !w.is_empty() { match map.iter().find(|m| m.0 == *w) { Some(m) if !o.ends_with('.') => o.push_str(&m.1), _ => o.push_str(w) } w.clear(); } };
+    let mut flush = |w: &mut String, o: &mut String| { if !w.is_empty() { if let Some((a, p)) = w.split_once("CAST_") { if let Some(m) = map.iter().find(|m| m.0 == p) { o.push_str(a); o.push_str(&crate::facts::variant_of(m.1.trim_start_matches('&'))); w.clear(); return; } } match map.iter().find(|m| m.0 == *w) { Some(m) if !o.ends_with('.') => o.push_str(&m.1), _ => o.push_str(w) } w.clear(); } };
     for c in s.chars() { if c.is_alphanumeric() || c == '_' { w.push(c); } else { flush(&mut w, &mut o); o.push(c); } }
     flush(&mut w, &mut o);
     o
@@ -309,7 +353,9 @@ impl Work {
             let q = &word_sub(q, map);
             let mut have: Vec<(String, String)> = split_top(ps, ';').iter().filter_map(|p| p.split_once('=').map(|(a, b)| (a.to_string(), word_sub(b, map)))).collect();
             let key = match q.split_once("::") { Some((r, m)) => format!("{}.{m}", r.split('<').next().unwrap()), None => q.to_string() };
+            let key = key.trim_start_matches('&').to_string();
             let Some(d) = self.defs.get(&key) else { continue };
+            if !d.params.iter().any(|p| p.2) && !have.iter().any(|h| h.1.contains('&') && d.params.iter().any(|p| p.0 == h.0)) { continue; }
             // The receiver says what its own parameters are.
             if let Some((r, _)) = q.split_once("::") { if let (Some(a), Some(b)) = (r.split_once('<'), d.rest.split_once("me: ").and_then(|x| x.1.split_once('<'))) {
                 let theirs = split_top(a.1.strip_suffix('>').unwrap_or(a.1), ',');
@@ -317,10 +363,11 @@ impl Work {
                 let n = b.1.find(|c| { match c { '<' => depth += 1, '>' => depth -= 1, _ => {} } depth == 0 }).unwrap_or(0);
                 for (p, t) in split_top(&b.1[..n], ',').into_iter().zip(theirs) { if !have.iter().any(|h| h.0 == p) { have.push((p, t)); } }
             } }
-            let args: Vec<String> = d.params.iter().filter(|p| p.2).map(|p| have.iter().find(|h| h.0 == p.0).map_or(p.0.clone(), |h| h.1.clone())).collect();
+            // What stays a type parameter keeps its name.
+            let args: Vec<String> = d.params.iter().map(|p| have.iter().find(|h| h.0 == p.0 && (p.2 || h.1.contains('&'))).map_or(p.0.clone(), |h| h.1.clone())).collect();
             let id = format!("{key}|{}", args.join(";"));
             let sfx = match self.names.get(&id) { Some(s) => s.clone(), None => {
-                let short: String = args.iter().map(|a| a.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.')).filter(|w| !w.is_empty() && *w != "view").map(|w| w.rsplit('.').next().unwrap()).collect::<String>()).collect::<Vec<_>>().join("_");
+                let short: String = args.iter().enumerate().filter(|(i, a)| d.params[*i].2 || a.contains('&')).map(|(_, a)| a.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.')).filter(|w| !w.is_empty() && *w != "view").map(|w| w.rsplit('.').next().unwrap()).collect::<String>()).collect::<Vec<_>>().join("_");
                 let mut s = format!("__{short}");
                 let mut n = 2;
                 while self.used.contains_key(&format!("{key}{s}")) { s = format!("__{short}{n}"); n += 1; }
@@ -352,6 +399,7 @@ pub fn instantiate(dir: &Path) {
             let Some((name, params, rest)) = head(l) else { kept.push_str(l); kept.push('\n'); continue };
             let mut t = rest;
             if l.ends_with('{') { for l in it.by_ref() { t.push('\n'); t.push_str(l); if l == "}" { break; } } }
+            if !params.iter().any(|p| p.2) { kept.push_str(l); kept.push('\n'); if l.ends_with('{') { kept.push_str(t.split_once('\n').map_or("", |x| x.1)); kept.push('\n'); } }
             w.defs.insert(format!("{ns}.{name}"), Def { file: fi, name, params, rest: t });
         }
         texts.push(kept);
@@ -363,13 +411,14 @@ pub fn instantiate(dir: &Path) {
         n += 1;
         if n > 100_000 { eprintln!("too many instances"); break; }
         let d = &w.defs[&key];
-        let map: Vec<(String, String)> = d.params.iter().filter(|p| p.2).map(|p| p.0.clone()).zip(args).collect();
-        let g: Vec<String> = d.params.iter().filter(|p| !p.2).map(|p| if p.1.is_empty() { p.0.clone() } else { format!("{}: {}", p.0, p.1) }).collect();
+        let map: Vec<(String, String)> = d.params.iter().map(|p| p.0.clone()).zip(args.iter().cloned()).filter(|x| x.0 != x.1).collect();
+        let plain: Vec<(String, String)> = map.iter().map(|m| (m.0.clone(), m.1.replace('&', ""))).collect();
+        let g: Vec<String> = d.params.iter().filter(|p| !map.iter().any(|m| m.0 == p.0)).map(|p| if p.1.is_empty() { p.0.clone() } else { format!("{}: {}", p.0, p.1) }).collect();
         let (file, name, rest) = (d.file, d.name.clone(), d.rest.clone());
         let g = if g.is_empty() { String::new() } else { format!("<{}>", g.join(", ")) };
         let body = w.marks(&rest, &map);
-        texts[file].push_str(&format!("\nfn {name}{sfx}{}\n", word_sub(&format!("{g}{body}"), &map)));
+        texts[file].push_str(&format!("\nfn {name}{sfx}{}\n", word_sub(&format!("{g}{body}"), &plain)));
     }
     for (i, p) in paths.iter().enumerate() { if texts[i] != before[i] { std::fs::write(p, &texts[i]).unwrap(); } }
-    eprintln!("{} templates, {n} instances", w.defs.len());
+    eprintln!("{} templates, {n} instances", w.defs.values().filter(|d| d.params.iter().any(|p| p.2)).count());
 }

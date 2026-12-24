@@ -8,6 +8,9 @@ use rustc_hir::{BinOpKind, ExprKind, HirId, QPath, UnOp};
 use rustc_middle::ty::{self, adjustment::Adjust, Ty, TypeVisitableExt};
 use rustc_span::def_id::DefId;
 
+/// `&mut T` as the payload of an enum: a `Vec` with the one value, since an enum with a slice inside cannot be lent `mut`.
+pub fn enum_owns(t: Ty<'_>) -> bool { matches!(t.kind(), ty::Ref(_, u, m) if m.is_mut() && !matches!(u.kind(), ty::Slice(_) | ty::Str)) }
+
 pub fn variant_path_opt(f: &Fx<'_, '_>, variant: DefId) -> Option<String> {
     let tcx = f.cx.tcx;
     let e = tcx.parent(variant);
@@ -614,6 +617,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
                     let p = crate::pat::strip(self, p);
                     let vb = self.op(p, true);
                     let n = self.t("x");
+                    let va = if va.p == 0 { V::atom(format!("rs.typed<{}>({})", self.ty(ta), va.s)) } else { va };
                     let s = format!("{} is .Some({n}) && {n} == {}", va.at(5), vb.at(6));
                     return if o == BinOpKind::Ne { V::bin(format!("!({s})"), 90) } else { V::bin(s, 3) };
                 }
@@ -836,6 +840,17 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
                     let vs: Vec<String> = args.iter().map(|x| self.nested(|f| V::bin(if matches!(k, K::Opt | K::Res) { f.val(x, typed) } else { f.stored(x, true) }, 1)).s).collect();
                     if of == CtorOf::Struct { return V::atom(format!("{} {{ {} }}", self.cx.qual(p), vs.iter().enumerate().map(|(i, s)| format!("f{i}: {s}")).collect::<Vec<_>>().join(", "))); }
                     let n = if matches!(k, K::Opt | K::Res) { if typed { format!(".{}", tcx.item_name(p)) } else { format!("{}.{}", self.ty(self.ety(e)), tcx.item_name(p)) } } else { match variant_path_opt(self, p) { Some(vp) => vp, None => return self.todo(format!("foreign enum {}::{}", tcx.item_name(tcx.parent(p)), tcx.item_name(p)), e) } };
+                    // An enum owns what a `&mut` payload names while it lives.
+                    if let ([x], [s]) = (args, vs.as_slice()) { if of == CtorOf::Variant && self.cx.ours(p) && enum_owns(self.aty(x)) {
+                        let l = s.strip_suffix(".slice_mut(0, 1)").map(|l| l.to_string());
+                        let Some(l) = l else { return V::atom(format!("{n}([{}])", self.todo("`&mut` payload that is no loan", x).s)) };
+                        let ts = self.ty(self.ety(e));
+                        let h = self.t("held");
+                        self.emit(format!("let {h}: {ts} = {n}(move {l})"));
+                        let v = n.rsplit('.').next().unwrap();
+                        self.opened(h.clone(), format!("match std.mem.replace(mut {h}, {}) {{\n.{v}(v) => {l} = v\n_ => rt.panic<()>(\"payload\")\n}}", self.cx.hole(self.ety(e), self.env).unwrap_or_default()));
+                        return V::place(h);
+                    } }
                     return V::atom(format!("{n}({})", vs.join(", ")));
                 }
                 Res::SelfCtor(_) => {

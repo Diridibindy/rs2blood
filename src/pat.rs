@@ -105,7 +105,9 @@ fn pat_in<'tcx>(f: &mut Fx<'_, 'tcx>, p: P<'tcx>, extra: &mut Vec<String>) -> St
                 return n;
             }
             let n = f.declare(id, name.as_str(), view);
-            if let ty::Ref(_, u, m) = f.tr.node_type(id).kind() { if m.is_mut() && !matches!(u.kind(), ty::Slice(_)) && f.ty(f.tr.node_type(id)).starts_with('[') && !byref(f, p) { let v = V { seq: 3, ..V::place(format!("{n}[0]")) }; f.bind(id, v); } }
+            if let ty::Ref(_, u, m) = f.tr.node_type(id).kind() { if m.is_mut() && !matches!(u.kind(), ty::Slice(_)) && f.ty(f.tr.node_type(id)).starts_with('[') && !byref(f, p) { let v = V { seq: 3, ..V::place(format!("{n}[0]")) }; f.bind(id, v); }
+                else if !m.is_mut() && matches!(u.kind(), ty::Ref(_, w, m) if m.is_mut() && !matches!(w.kind(), ty::Slice(_) | ty::Str)) && f.ty(u).starts_with('[') { let v = V { seq: 3, ..V::place(format!("{n}[0]")) }; f.bind(id, v); }
+            }
             n
         }
         PatKind::Expr(e) => {
@@ -317,7 +319,7 @@ pub fn strip<'tcx>(f: &Fx<'_, 'tcx>, e: E<'tcx>) -> E<'tcx> {
             match f.cx.short(d).as_str() {
                 "Option::as_deref" => {
                     let is_box = matches!(f.ety(r).peel_refs().kind(), ty::Adt(_, a) if a.types().next().is_some_and(|u| f.k(u.peel_refs()) == K::Box && f.ty(u.peel_refs()).starts_with("Vec<")));
-                    if is_box { e } else { strip(f, r) }
+                    if is_box || crate::stdmap::stored_mut(f, strip(f, r), "Option::as_deref") { e } else { strip(f, r) }
                 }
                 "Option::as_ref" | "Option::as_mut" | "Option::as_deref_mut" | "Result::as_ref" | "Result::as_mut" => strip(f, r),
                 _ => e,
@@ -651,7 +653,7 @@ pub fn match_text<'tcx>(f: &mut Fx<'_, 'tcx>, s: E<'tcx>, arms: &'tcx [hir::Arm<
 
 /// Emits a match that writes through nested payloads as one `if` per pattern, each lending what it needs.
 fn lend_chain<'tcx>(f: &mut Fx<'_, 'tcx>, v: &V, t: Ty<'tcx>, list: &[(P<'tcx>, &'tcx hir::Arm<'tcx>)], dst: Dst) -> Option<()> {
-    let Some(&(p, a)) = list.first() else { f.emit("rt.panic(\"unreachable\")"); return Some(()) };
+    let Some(&(p, a)) = list.first() else { let unit = dst == Dst::Unit || dst == Dst::Ret && f.cx.fails_of(f.ret_ty).map_or(f.ret_ty, |x| x.0).is_unit(); f.emit(if unit { "rt.panic<()>(\"unreachable\")" } else { "rt.panic(\"unreachable\")" }); return Some(()) };
     let n = f.opens.len();
     let mut c = if mutating(f, p) { f.payload(p, v, t)? } else { conds(f, p, v) };
     // The body names the bindings of the first alternative.

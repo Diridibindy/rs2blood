@@ -25,8 +25,12 @@ TYPE_HELPERS = {
 }
 
 
+MARK = re.compile(r'_IO_\w*')
+
+
 def clean(text):
-    return CLEAN.sub(' ', text)
+    # What a call asks of a template (`f_IO_..`) names no function of its own.
+    return MARK.sub('', CLEAN.sub(' ', text))
 
 
 def words(text):
@@ -170,6 +174,29 @@ for f in files:
             type_items[nm].append(k)
             by_word[nm].append(k)
 
+# Methods a trait cannot hold carry the trait's name: `Type.method_the_trait`.
+snake = lambda n: re.sub(r'(?<=[^_])(?=[A-Z])', '_', n).lower()
+suffixes = {'_' + snake(m) for k, p in items.items() if item_meta[k][1] == 'trait' for m in [re.match(r'\w+', HEAD.match(p).group(2)).group(0)]}
+methods_of = collections.defaultdict(set)    # TypeShort -> such methods
+types_with = collections.defaultdict(set)    # method -> {TypeShort}
+bare = {}                                    # method -> its name in Rust
+for t, m in by_type_method:
+    parts = m.split('_')
+    for i in range(1, len(parts)):
+        if '_' + '_'.join(parts[i:]) in suffixes or '_' + strip_half('_'.join(parts[i:])) in suffixes:
+            bare[m] = '_'.join(parts[:i]); methods_of[t].add(m); types_with[m].add(t); break
+live_methods = set()
+CALL = re.compile(r'\.([a-z_]\w*)\s*[<(]')
+
+
+def mark_method(m):
+    if m in live_methods or m not in bare: return
+    live_methods.add(m)
+    for t in types_with[m]:
+        if t in live_types:
+            for k in by_type_method[(t, m)]: mark_item(k)
+
+
 # Load rustc call graphs from `calls.tsv`.
 edges = collections.defaultdict(set)         # FROM -> {TO}
 impls_by_trait = collections.defaultdict(list) # trait:M -> [(type:T, IMPL_FN)]
@@ -233,6 +260,8 @@ def mark_item(k):
     if fq:
         mark_node(fq)
         if base_fq != fq: mark_node(base_fq)
+        head, _, last = fq.rpartition('.')
+        if last in bare: mark_node(f'{head}.{bare[last]}')
         if kind in ('struct', 'enum', 'trait'):
             mark_node(f'type:{fq}')
             mark_type_short(fq.rsplit('.', 1)[-1])
@@ -273,6 +302,9 @@ def mark_type_short(name):
     live_words.add(name)
     for fq in by_type_short.get(name, ()): mark_node(fq)
     for k in type_items.get(name, ()): mark_item(k)
+    for m in methods_of.get(name, ()):
+        if m in live_methods:
+            for k in by_type_method[(name, m)]: mark_item(k)
     # Any method explicitly called from hand-written `src/` on a now-live type.
     for m in src_methods:
         for k in by_type_method.get((name, m), ()): mark_item(k)
@@ -385,6 +417,7 @@ while todo_items or todo_nodes:
             for w in words(txt): mark_word_token(w)
             continue
         c = clean(txt)
+        for m in CALL.findall(c): mark_method(m)
         # Types, constants, arenas, generated thunks, and same-module bare calls in this item's Blood code.
         ns_m = re.search(r'^namespace (\S+)', items[order[k[0]][0]], re.M)
         cur_ns = ns_m.group(1) if ns_m else ''
