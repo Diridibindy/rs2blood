@@ -53,7 +53,7 @@ pub fn merge(dirs: &[std::path::PathBuf], out: &Path) {
             let head = crate::facts::subst(head, "Self", &n);
             s.push_str(&format!("fn {}{name}{head} {{\n", if io { format!("{n}.") } else { String::new() }));
             if me == "none" { s.push_str(&format!("rt.panic(\"{n}.{name} has no receiver\")\n}}\n")); continue; }
-            s.push_str("match me {\n");
+            s.push_str(if head.contains("me: Vec<") { "match rs.back(move me) {\n" } else { "match me {\n" });
             for (v, _) in &t.impls {
                 let c = format!("x[0].{target}({args})");
                 let (fails, unit) = (flags.contains('f'), flags.contains('u'));

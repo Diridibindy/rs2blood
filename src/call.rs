@@ -158,7 +158,7 @@ pub fn ours<'tcx>(f: &mut Fx<'_, 'tcx>, e: E<'tcx>, d: DefId) -> String {
         let st = f.tr.node_args(c.hir_id).types().next();
         match st {
             Some(t) => {
-                let t = f.cx.norm(t, f.env);
+                let t = f.cx.norm(f.inst_ty(t), f.env);
                 if t.has_self() {
                     format!("Self.{}", f.cx.name(d).1.rsplit('.').next().unwrap())
                 } else if matches!(t.kind(), ty::Adt(a, _) if f.cx.ours(a.did())) {
@@ -467,7 +467,7 @@ pub fn closure_lit<'tcx>(f: &mut Fx<'_, 'tcx>, c: &'tcx hir::Closure<'tcx>) -> S
     let mut pre = vec![];
     for p in body.params {
         let t = f.tr.pat_adjustments().get(p.pat.hir_id).and_then(|a| a.first()).map(|a| a.source).unwrap_or(f.tr.pat_ty(p.pat));
-        let t = f.cx.norm(t, f.env);
+        let t = f.cx.norm(f.inst_ty(t), f.env);
         let prm = f.cx.param(t, None, f.env);
         let n = match p.pat.kind {
             hir::PatKind::Binding(_, id, n, None) => f.declare(id, n.as_str(), prm.ty.starts_with("view ")),

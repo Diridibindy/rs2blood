@@ -187,8 +187,9 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
         let v = self.ex(e, typed);
         if v.seq == 9 { return format!("rs.opt_slice(mut {})", v.s); }
         if v.seq == 8 { return self.todo("mutable reference in a Result", e).s; }
+        let slice_idx = matches!(Self::unblock(e).kind, ExprKind::Index(b, _, _) if self.k(self.ety(b)) == K::Slice && matches!(Self::unblock(b).kind, ExprKind::Path(hir::QPath::Resolved(_, p)) if matches!(p.res, Res::Local(_))));
+        if matches!(t.kind(), ty::Param(_)) && v.place && v.s.contains(['[', '.']) && !(self.copy(t) && slice_idx) { return format!("{}.clone()", v.post()); }
         if self.copy(t) || !v.place || t.is_never() { return v.at(1); }
-        if matches!(t.kind(), ty::Param(_)) && v.place && v.s.contains(['[', '.']) { return if v.view { crate::call::own(&v) } else { format!("{}.clone()", v.post()) }; }
         if v.view && self.ty(t).starts_with("fn(") || self.ty(t).starts_with("fn(") && v.s.chars().all(|c| c.is_alphanumeric() || c == '_') { return v.s; }
         if v.view || self.cx.rust_copy(t, self.env) { return crate::call::own(&v); }
         if self.cx.fn_bound(t, self.owner).is_some() { return v.s; }

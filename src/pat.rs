@@ -502,7 +502,29 @@ pub fn mut_if<'tcx>(f: &mut Fx<'_, 'tcx>, c: E<'tcx>, a: E<'tcx>, b: Option<E<'t
     Some(s)
 }
 
+fn opaque_variant_pat<'tcx>(f: &Fx<'_, 'tcx>, p: &'tcx hir::Pat<'tcx>) -> bool {
+    use rustc_hir::def::{CtorOf, DefKind, Res};
+    match p.kind {
+        PatKind::Or(ps) | PatKind::Tuple(ps, _) => ps.iter().any(|q| opaque_variant_pat(f, q)),
+        PatKind::Ref(q, ..) | PatKind::Deref(q) | PatKind::Binding(_, _, _, Some(q)) => opaque_variant_pat(f, q),
+        PatKind::TupleStruct(ref q, ps, _) => {
+            let is_opaque = matches!(f.tr.qpath_res(q, p.hir_id), Res::Def(DefKind::Variant | DefKind::Ctor(CtorOf::Variant, _), _)) && f.ty(f.inst_ty(f.tr.pat_ty(p)).peel_refs()) == "rt.Opaque";
+            is_opaque || ps.iter().any(|q| opaque_variant_pat(f, q))
+        }
+        PatKind::Struct(ref q, fs, _) => {
+            let is_opaque = matches!(f.tr.qpath_res(q, p.hir_id), Res::Def(DefKind::Variant | DefKind::Ctor(CtorOf::Variant, _), _)) && f.ty(f.inst_ty(f.tr.pat_ty(p)).peel_refs()) == "rt.Opaque";
+            is_opaque || fs.iter().any(|x| opaque_variant_pat(f, x.pat))
+        }
+        PatKind::Expr(e) => match e.kind {
+            hir::PatExprKind::Path(ref q) => matches!(f.tr.qpath_res(q, p.hir_id), Res::Def(DefKind::Variant | DefKind::Ctor(CtorOf::Variant, _), _)) && f.ty(f.inst_ty(f.tr.pat_ty(p)).peel_refs()) == "rt.Opaque",
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 pub fn match_text<'tcx>(f: &mut Fx<'_, 'tcx>, s: E<'tcx>, arms: &'tcx [hir::Arm<'tcx>], dst: Dst, _e: E<'tcx>) -> String {
+    if arms.iter().any(|a| opaque_variant_pat(f, a.pat)) { return f.todo("match on external enum", _e).s; }
     let x = strip(f, s);
     // `match v.get_mut(i) { Some(x) => .., None => .. }`
     if let Some(ai) = arms.iter().position(|a| some_pat(f, a.pat).is_some()) {
