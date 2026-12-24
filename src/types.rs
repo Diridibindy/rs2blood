@@ -318,7 +318,7 @@ impl<'tcx> Cx<'tcx> {
                 Some(d) if matches!(self.tcx.item_name(d).as_str(), "Error" | "Any") => "str".into(),
                 Some(_) if is_writer(self, t) => "rs.Writer".into(),
                 _ if self.stored_fn(t, env).is_some() => self.stored_fn(t, env).unwrap().0,
-                _ => "rt.Opaque".into(),
+                _ => { let f = self.fn_text(t, env); match f { Some(s) if self.lift.first().is_some_and(|l| l.1 == self.abs(|| self.fn_text(t, env)).unwrap_or_default()) => s, _ => "rt.Opaque".into() } }
             },
             ty::Adt(d, _) if !self.ours(d.did()) && self.tcx.item_name(d.did()).as_str() == "DefaultHasher" => "u64".into(),
             ty::Adt(d, _) if !self.ours(d.did()) && matches!(self.tcx.item_name(d.did()).as_str(), "BorrowError" | "BorrowMutError") => "()".into(),
@@ -376,6 +376,7 @@ impl<'tcx> Cx<'tcx> {
                     _ => "rt.Opaque".into(),
                 },
             } },
+            ty::Alias(_, ty::AliasTy { kind: ty::Projection { def_id }, .. }) if self.sole_type(def_id).is_some() => self.sole_type(def_id).unwrap(),
             ty::Alias(..) => match self.iter_item(t) { Some(i) => format!("rs.Iter<{}>", self.elem(i, env)), None => "rt.Opaque".into() },
             _ => "rt.Opaque".into(),
         }
@@ -442,6 +443,15 @@ impl<'tcx> Cx<'tcx> {
     pub fn sole_param(&self, t: Ty<'tcx>, owner: DefId) -> Option<String> {
         if !matches!(t.kind(), ty::Param(p) if p.name.as_str() != "Self") || self.soles.is_empty() { return None; }
         self.clauses(owner).iter().find_map(|c| match c.kind().skip_binder() { ty::ClauseKind::Trait(b) if b.self_ty() == t => self.sole(b.def_id()), _ => None })
+    }
+
+    /// An associated type of such a trait.
+    fn sole_type(&self, a: DefId) -> Option<String> {
+        let t = self.tcx.trait_of_assoc(a)?;
+        self.sole(t)?;
+        let s = self.soles.get(&format!("{}::{}", self.abs(|| self.qual(t)), self.tcx.item_name(a)))?;
+        let ns = self.cur_ns.borrow();
+        Some(match s.rsplit_once('.') { Some((n, t)) if *n == **ns => t.into(), _ => s.clone() })
     }
 
     /// The same for what a method is called on.

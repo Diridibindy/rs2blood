@@ -299,8 +299,8 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
         if self.cx.adopted.contains_key(&ns) || !matches!(it.kind, ItemKind::Impl(_)) && self.cx.by_hand(d).is_some() { return; }
         *self.cx.cur_ns.borrow_mut() = ns.clone();
         match it.kind {
-            ItemKind::Struct(..) => { let s = self.struct_(d); self.push(&ns, s); let s = self.by_name(d); self.push(&ns, s); }
-            ItemKind::Enum(..) => { let s = self.enum_(d); self.push(&ns, s); let s = self.by_name(d); self.push(&ns, s); }
+            ItemKind::Struct(..) => { let s = self.struct_(d); self.push(&ns, s); let s = self.eq_text(d); self.push(&ns, s); let s = self.show_by_name(d); self.push(&ns, s); }
+            ItemKind::Enum(..) => { let s = self.enum_(d); self.push(&ns, s); let s = self.eq_text(d); self.push(&ns, s); let s = self.show_by_name(d); self.push(&ns, s); }
             ItemKind::Union(..) => { self.cx.gap("union", it.span); }
             ItemKind::Fn { .. } => { let s = self.func(id, None, false); self.push(&ns, s); }
             ItemKind::Const(..) if is_thread_local(self.cx, d) => self.global(id, d),
@@ -321,6 +321,7 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
         let _ = env;
         if v.contains(&"Show") && self.bare(d, true) { v.retain(|x| *x != "Show"); }
         if v.contains(&"Default") && self.bare(d, false) { v.retain(|x| *x != "Default"); }
+        if v.contains(&"Eq") && self.borrows(d) { v.retain(|x| *x != "Eq"); }
         if v.contains(&"Ord") && !v.contains(&"Eq") && !self.manual_eq(d) { v.push("Eq"); }
         v.sort();
         if v.is_empty() { String::new() } else { format!("@derive({})\n", v.join(", ")) }
@@ -333,13 +334,41 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
         tcx.adt_def(d).all_fields().any(|f| tcx.type_of(f.did).instantiate_identity().skip_norm_wip().walk().any(|x| x.as_type().is_some_and(|t| match t.kind() {
             ty::Array(..) | ty::FnPtr(..) | ty::RawPtr(..) => true,
             ty::Tuple(ts) => ts.len() > 4,
+            ty::Ref(_, u, _) if show && matches!(u.kind(), ty::Adt(..)) => self.cx.ty(t, ty::TypingEnv::non_body_analysis(tcx, d)).starts_with(['v', '[']),
+            ty::Adt(a, _) if show && self.cx.ours(a.did()) && self.cx.adopted.contains_key(&self.cx.name(a.did()).0) => true,
             ty::Dynamic(..) => self.cx.dyn_trait(t).is_none() || !show,
             _ => matches!(self.cx.kind(t), K::Rc | K::Weak | K::Iter | K::Heap) || show && self.cx.kind(t) == K::Deque || self.cx.ty(t, ty::TypingEnv::non_body_analysis(tcx, d)).starts_with("rt."),
         })))
     }
 
+    /// Holds `&T` of a structure, which the std derive of `Eq` refuses.
+    fn borrows(&self, d: DefId) -> bool {
+        let tcx = self.cx.tcx;
+        self.cx.generics(d).is_empty() && tcx.adt_def(d).all_fields().any(|f| matches!(tcx.type_of(f.did).instantiate_identity().skip_norm_wip().kind(), ty::Ref(_, u, m) if !m.is_mut() && matches!(u.kind(), ty::Adt(..)) && self.cx.ty(Ty::new_ref(tcx, tcx.lifetimes.re_erased, u, m), ty::TypingEnv::non_body_analysis(tcx, d)).starts_with("view ")))
+    }
+
+    fn eq_by_field(&self, d: DefId) -> String {
+        let n = self.cx.name(d).1;
+        let a = self.cx.tcx.adt_def(d);
+        let body = if a.is_struct() {
+            a.non_enum_variant().fields.iter().map(|f| { let f = field(f.name.as_str()); format!("a.{f} == b.{f}") }).collect::<Vec<_>>().join(" && ")
+        } else {
+            let arms: Vec<String> = a.variants().iter().map(|v| {
+                let vn = crate::cx::kw(v.name.as_str());
+                let named = v.fields.iter().next().is_some_and(|f| !f.name.as_str().starts_with(|c: char| c.is_ascii_digit()));
+                let pat = |p: &str| { let l: Vec<String> = v.fields.iter().enumerate().map(|(i, f)| if named { format!("{}: {p}{i}", field(f.name.as_str())) } else { format!("{p}{i}") }).collect(); if l.is_empty() { format!(".{vn}") } else if named { format!(".{vn} {{ {} }}", l.join(", ")) } else { format!(".{vn}({})", l.join(", ")) } };
+                let e: Vec<String> = (0..v.fields.len()).map(|i| format!("x{i} == y{i}")).collect();
+                format!("{} => match b {{\n{} => {}\n_ => false\n}}", pat("x"), pat("y"), if e.is_empty() { "true".to_string() } else { e.join(" && ") })
+            }).collect();
+            format!("match a {{\n{}\n}}", arms.join("\n"))
+        };
+        format!("impl Eq for {n} {{\nfn eq(a: {n}, b: {n}) -> bool {{\n{body}\n}}\n}}")
+    }
+
+    fn eq_text(&self, d: DefId) -> String { if self.derives.get(&d).is_some_and(|v| v.contains(&"Eq")) && self.borrows(d) { self.eq_by_field(d) } else { String::new() } }
+
     /// Traits a derive cannot give this type.
-    fn by_name(&self, d: DefId) -> String {
+    fn show_by_name(&self, d: DefId) -> String {
         if !self.derives.get(&d).is_some_and(|v| v.contains(&"Show")) || !self.bare(d, true) { return String::new(); }
         let (n, g) = (self.cx.name(d).1, self.cx.generics(d));
         let args = if g.is_empty() { String::new() } else { format!("<{}>", g[1..g.len() - 1].split(", ").map(|p| p.split(':').next().unwrap()).collect::<Vec<_>>().join(", ")) };
@@ -716,7 +745,7 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
                     }
                     out.push(format!("fn {n}() -> {rt}"));
                 }
-                ty::AssocKind::Type { .. } => { self.cx.gap("associated type in a trait", tcx.def_span(a.def_id)); }
+                ty::AssocKind::Type { .. } => if self.cx.sole(d).is_none() { self.cx.gap("associated type in a trait", tcx.def_span(a.def_id)); }
             }
         }
         self.dyn_sigs(d);
@@ -813,6 +842,7 @@ impl<'a, 'tcx> Out<'a, 'tcx> {
                         }
                         DefKind::AssocFn => out.push(self.func(i, Some(&n), true)),
                         DefKind::AssocConst => { self.set_fn(i.to_def_id()); let t = tcx.type_of(i.to_def_id()).instantiate_identity().skip_norm_wip(); let v = self.init(i, t); out.push(format!("fn {n}() -> {} {{ {v} }}", const_ret(self.cx.strip_view(self.cx.ty(t, env))))); }
+                        DefKind::AssocTy => { let t = tcx.type_of(i.to_def_id()).instantiate_identity().skip_norm_wip(); let s = self.cx.abs(|| self.cx.ty(t, env)); self.cx.impl_rows.borrow_mut().insert(format!("{}::{n}\t{s}\n", self.cx.abs(|| self.cx.qual(tr.def_id)))); }
                         _ => { self.cx.gap("associated type in an impl", tcx.def_span(i)); }
                     }
                 }
@@ -960,9 +990,12 @@ fn dyn_param<'tcx>(cx: &Cx<'tcx>, p: crate::types::Param, t: Ty<'tcx>, i: usize,
 
 /// A trait method with type parameters of its own or doing I/O, which Blood traits cannot have.
 pub fn poly(cx: &Cx<'_>, d: DefId) -> bool {
-    if !own_generics(cx, d).is_empty() || cx.needs_io.borrow().contains(&d) { return true; }
+    if cx.tcx.trait_of_assoc(d).is_some_and(|t| has_types(cx, t)) || !own_generics(cx, d).is_empty() || cx.needs_io.borrow().contains(&d) { return true; }
     cx.sig(d).inputs().iter().any(|t| matches!(t.kind(), ty::Ref(_, u, _) if cx.dyn_trait(u).is_some()))
 }
+
+/// A trait with associated types, which Blood traits do not have.
+pub fn has_types(cx: &Cx<'_>, t: DefId) -> bool { cx.tcx.associated_items(t).in_definition_order().any(|a| matches!(a.kind, ty::AssocKind::Type { .. })) }
 
 /// An associated constant is a function, which cannot answer a slice of its own.
 fn const_ret(s: String) -> String { if s.starts_with('[') && s.ends_with(']') && !s.contains("; ") { format!("Vec<{}>", &s[1..s.len() - 1]) } else { s } }

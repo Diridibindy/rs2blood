@@ -112,6 +112,13 @@ impl Callbacks for Tr {
         }
         for ((ns, key), fs) in cx.lifted.borrow().iter() { if ns.is_empty() { continue; } let sig = if key.is_empty() { cx.lift[0].1.clone() } else { cx.stored.borrow()[&format!("fns.{key}")].clone() }; if !key.is_empty() { cx.dyns.borrow_mut().insert(format!("fn\tfns.{key}\t{ns}\t{sig}")); } o.files.entry(ns.clone()).or_default().push(call::lifted_text(fs, &sig, key)); }
         for (n, s) in cx.stored.borrow().iter() { cx.dyns.borrow_mut().insert(format!("fn\t{n}\t\t{s}")); }
+        // An impl written by hand is not generated too.
+        let mut hand_impls = HashSet::new();
+        for e in std::fs::read_dir(hand_dir.join(dir.file_name().unwrap())).into_iter().flatten().flatten() {
+            let s = std::fs::read_to_string(e.path()).unwrap_or_default();
+            let ns = s.lines().find_map(|l| l.strip_prefix("namespace ")).unwrap_or("").trim().to_string();
+            for l in s.lines().filter(|l| l.starts_with("impl ")) { hand_impls.insert(format!("{ns}|{}", l.split(" {").next().unwrap().trim())); }
+        }
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         for (ns, items) in &o.files {
@@ -121,7 +128,7 @@ impl Callbacks for Tr {
             let mut s = format!("namespace {ns}\n");
             let mut last = "";
             let mut seen = HashSet::new();
-            for i in items { if i.contains(".hole()") && !seen.insert(i) { continue; } let k = if i.starts_with("const ") { "const" } else { "" }; if !(k == "const" && last == "const") { s.push('\n'); } last = k; s.push_str(i); s.push('\n'); }
+            for i in items { if i.starts_with("impl ") && i.split(" {").next().is_some_and(|h| hand_impls.contains(&format!("{ns}|{}", h.trim()))) { continue; } if i.contains(".hole()") && !seen.insert(i) { continue; } let k = if i.starts_with("const ") { "const" } else { "" }; if !(k == "const" && last == "const") { s.push('\n'); } last = k; s.push_str(i); s.push('\n'); }
             for (to, from) in cx.alias.iter().chain(&cx.lift) { s = s.replace(from.as_str(), to); }
             std::fs::write(p, out::indent(&s)).unwrap();
         }
