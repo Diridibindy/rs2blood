@@ -299,7 +299,7 @@ impl<'tcx> Cx<'tcx> {
                 match k {
                     K::Slice => self.ty(u, env),
                     K::Str => "view str".into(),
-                    _ if self.is_copy(u, env) => self.ty(u, env),
+                    _ if self.is_copy(u, env) || matches!(k, K::Rc | K::Weak) => self.ty(u, env),
                     _ => { let s = self.ty(u, env); if s.starts_with("view ") { s } else { format!("view {s}") } }
                 }
             }
@@ -380,7 +380,11 @@ impl<'tcx> Cx<'tcx> {
     }
 
     pub fn closure_args(&self, i: &[Ty<'tcx>], env: ty::TypingEnv<'tcx>) -> String {
-        i.iter().map(|t| { let p = self.param(*t, None, env); format!("{}{}{}", p.mode, if p.mode.is_empty() { "" } else { " " }, p.ty) }).collect::<Vec<_>>().join(", ")
+        i.iter().map(|t| {
+            let mut p = self.param(*t, None, env);
+            if p.mode.is_empty() && matches!(self.norm(*t, env).kind(), ty::Ref(_, u, _) if matches!(self.kind(u), K::Cell | K::Lock)) { p.mode = "mut"; }
+            format!("{}{}{}", p.mode, if p.mode.is_empty() { "" } else { " " }, p.ty)
+        }).collect::<Vec<_>>().join(", ")
     }
 
     pub fn ret(&self, t: Ty<'tcx>, env: ty::TypingEnv<'tcx>) -> String { if self.is_fmt_result(t) { "()".into() } else { self.ty(t, env) } }

@@ -297,6 +297,21 @@ pub fn call<'tcx>(f: &mut Fx<'_, 'tcx>, e: crate::fx::E<'tcx>, d: DefId) -> Opti
                 let s = if by_ref { crate::slot::base(f, a) } else { let s = crate::call::arg(f, a, Some(sig.inputs()[i]), Some(d)); if s.chars().all(|c| c.is_alphanumeric() || c == '_') { s } else { let n = f.t("at"); f.emit(format!("let {n} = {s}")); n } };
                 tpl = subst(&tpl, &key, &s);
             }
+            if !f.cx.generics(d).is_empty() {
+                if let Some(rest) = tpl.strip_prefix("cx.rc_") {
+                    if let Some((ar, tail)) = rest.split_once(".at(") {
+                        if f.cx.arenas.borrow().get(&format!("rc_{ar}")).is_some_and(|t| t == "rt.Opaque") {
+                            let rt = f.ety(e);
+                            let inner = match f.cx.kind(rt) {
+                                K::Guard => match rt.kind() { ty::Adt(_, a) => a.types().last().unwrap_or(rt), _ => rt },
+                                _ => rt.peel_refs(),
+                            };
+                            let concrete = f.cx.arena_of(f.cx.shared_ty(inner), f.env);
+                            tpl = format!("cx.{concrete}.at({tail}");
+                        }
+                    }
+                }
+            }
             Some(V::place(tpl))
         }
         Fact::Pair => Some(f.pair_call(e, d, &args)),

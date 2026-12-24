@@ -312,7 +312,21 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
             K::Box if !matches!(self.ty(t).as_str(), "str") && self.ty(t).starts_with("Vec<") => V { seq: 1, ..V::place(format!("{}[0]", v.post())) },
             K::Rc | K::Weak => { let _ = e; let a = self.cx.arena(t, self.env); V::place(format!("cx.{a}.at({})", v.s)).viewed() }
             K::Other if matches!(t.kind(), ty::Adt(a, _) if self.cx.ours(a.did())) => {
-                if let Some(n) = self.cx.deref_field(t) { return V { view: v.view, ..V::place(format!("{}.{n}", v.post())) }; }
+                if let Some(n) = self.cx.deref_field(t) {
+                    if let Some(fld) = n.strip_prefix("@rc:") {
+                        let mut ft = self.inst_ty(t);
+                        for seg in fld.split('.') {
+                            if let ty::Adt(a, args) = ft.peel_refs().kind() {
+                                if let Some(fd) = a.all_fields().find(|f| crate::cx::field(f.name.as_str()) == seg) {
+                                    ft = self.cx.norm(fd.ty(self.cx.tcx, args).skip_norm_wip(), self.env);
+                                }
+                            }
+                        }
+                        let ar = self.cx.arena(ft, self.env);
+                        return V::place(format!("cx.{ar}.at({}.{fld})", v.post())).viewed();
+                    }
+                    return V { view: v.view, ..V::place(format!("{}.{n}", v.post())) };
+                }
                 let cx_arg = if self.cx.deref_impl(t).is_some_and(|dd| self.cx.needs_cx.borrow().contains(&dd)) { "mut cx" } else { "" };
                 V { place: true, ..V::atom(format!("{}.deref({cx_arg})", v.post())) }.viewed()
             }
@@ -840,6 +854,10 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
                 _ => {}
             }
         }
+        if let ExprKind::Closure(cl) = Self::unblock(c).kind {
+            let vs: Vec<V> = args.iter().map(|a| self.ex(a, false)).collect();
+            return self.nested(|f| crate::call::apply(f, cl, vs));
+        }
         let sig = self.cx.fn_bound(self.ety(c).peel_refs(), self.owner);
         let sig = sig.or_else(|| match self.ety(c).peel_refs().kind() { ty::Adt(_, a) if matches!(self.k(self.ety(c)), K::Box | K::Rc) => self.cx.fn_bound(a.types().nth(0).unwrap(), self.owner), _ => None });
         let v = self.ex(c, false);
@@ -857,7 +875,7 @@ impl<'a, 'tcx> Fx<'a, 'tcx> {
             self.emit(format!("let {g} = cx.{ar}.at({}).clone()", v.s));
             return V::atom(format!("{g}.call(mut cx{sep}{})", ats.join(", ")));
         } } }
-        if let Some(u) = self.cx.callable(ct).or_else(|| (matches!(ct.kind(), ty::Dynamic(..)) && v.s.contains(['.', '['])).then_some(ct)) { if self.cx.stored_fn(u, self.env).is_some() {
+        if let Some(u) = self.cx.callable(ct).or_else(|| (matches!(ct.kind(), ty::Dynamic(..)) && !v.s.starts_with('{') && v.s.contains(['.', '['])).then_some(ct)) { if self.cx.stored_fn(u, self.env).is_some() {
             let ats: Vec<String> = args.iter().enumerate().map(|(i, a)| crate::call::arg(self, a, sig.as_ref().and_then(|s| s.0.get(i).copied()), None)).collect();
             let g = self.t("g");
             self.emit(format!("let {g} = {}", crate::call::own(&v)));

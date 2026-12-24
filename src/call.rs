@@ -271,7 +271,7 @@ pub fn arg<'tcx>(f: &mut Fx<'_, 'tcx>, a: E<'tcx>, want: Option<Ty<'tcx>>, owner
         }
     }
     match want.kind() {
-        ty::Ref(_, u, m) if m.is_mut() => {
+        ty::Ref(_, u, m) if m.is_mut() || owner.is_none() && matches!(f.cx.kind(u), K::Cell | K::Lock) => {
             let x = crate::pat::strip(f, a);
             if let Some(p) = crate::slot::place_mut(f, x) { return format!("mut {p}"); }
             let v = f.ex(x, false);
@@ -468,7 +468,8 @@ pub fn closure_lit<'tcx>(f: &mut Fx<'_, 'tcx>, c: &'tcx hir::Closure<'tcx>) -> S
     for p in body.params {
         let t = f.tr.pat_adjustments().get(p.pat.hir_id).and_then(|a| a.first()).map(|a| a.source).unwrap_or(f.tr.pat_ty(p.pat));
         let t = f.cx.norm(f.inst_ty(t), f.env);
-        let prm = f.cx.param(t, None, f.env);
+        let mut prm = f.cx.param(t, None, f.env);
+        if prm.mode.is_empty() && matches!(t.kind(), ty::Ref(_, u, _) if matches!(f.cx.kind(u), K::Cell | K::Lock)) { prm.mode = "mut"; }
         let n = match p.pat.kind {
             hir::PatKind::Binding(_, id, n, None) => f.declare(id, n.as_str(), prm.ty.starts_with("view ")),
             hir::PatKind::Wild => "_".into(),

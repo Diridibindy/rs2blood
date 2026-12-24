@@ -479,19 +479,31 @@ impl<'tcx> Cx<'tcx> {
     }
 
     /// The field a `Deref` impl of ours only names, kept in `facts` for other crates.
+    /// Prefixed with `@rc:` when the field is an `Rc`/`Arc` that must be dereferenced through its arena.
     pub fn deref_field(&self, t: Ty<'tcx>) -> Option<String> {
         let d = self.deref_impl(t)?;
         let (ns, n) = self.raw_name(d);
         let key = format!("{ns}.{n}#deref");
         if let Some(f) = self.facts.borrow().get(&key) { return match f { crate::facts::Fact::Place { tpl, .. } => Some(tpl.clone()), _ => None }; }
-        let body = self.tcx.hir_maybe_body_owned_by(d.as_local()?)?;
-        let hir::ExprKind::AddrOf(_, _, mut x) = crate::fx::Fx::unblock(body.value).kind else { return None };
+        let lid = d.as_local()?;
+        let body = self.tcx.hir_maybe_body_owned_by(lid)?;
+        let tr = self.tcx.typeck(lid);
+        let val = crate::fx::Fx::unblock(body.value);
+        let hir::ExprKind::AddrOf(_, _, inner) = val.kind else { return None };
+        let mut x = inner;
         let mut names = vec![];
         while let hir::ExprKind::Field(b, n) = x.kind { names.push(crate::cx::field(n.as_str())); x = b; }
         let hir::ExprKind::Path(hir::QPath::Resolved(None, p)) = x.kind else { return None };
         if names.is_empty() || p.segments.last()?.ident.as_str() != "self" { return None; }
         names.reverse();
-        let f = names.join(".");
+        let inner_ty = tr.expr_ty(inner);
+        let rc = self.kind(inner_ty) == crate::types::K::Rc;
+        if !rc && (tr.expr_adjustments(body.value).iter().any(|a| matches!(a.kind, ty::adjustment::Adjust::Deref(_)))
+            || tr.expr_adjustments(inner).iter().any(|a| matches!(a.kind, ty::adjustment::Adjust::Deref(_)))
+            || matches!(self.kind(inner_ty), crate::types::K::Box | crate::types::K::Weak)) {
+            return None;
+        }
+        let f = if rc { format!("@rc:{}", names.join(".")) } else { names.join(".") };
         self.facts.borrow_mut().insert(key, crate::facts::Fact::Place { tpl: f.clone(), pre: vec![] });
         Some(f)
     }
